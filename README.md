@@ -33,6 +33,27 @@ Native HarmonyOS app · LAN streaming · MicYou desktop compatible
 - Light/dark display modes, five accent color themes, immersive materials and a lock-screen media session card
 
 
+## Screenshots
+
+<table>
+<tr>
+<td><img src="./img/home.jpg" width="240" alt="Connect"></td>
+<td><img src="./img/live.jpg" width="240" alt="Streaming"></td>
+<td><img src="./img/viz_spectrum.jpg" width="240" alt="Spectrum"></td>
+</tr>
+<tr>
+<td><img src="./img/viz_meter.jpg" width="240" alt="Level meter"></td>
+<td><img src="./img/settings.jpg" width="240" alt="Settings"></td>
+<td><img src="./img/discovery.jpg" width="240" alt="Nearby computers"></td>
+</tr>
+<tr>
+<td colspan="3"><img src="./img/live_landscape.jpg" width="740" alt="Streaming in landscape"></td>
+</tr>
+<tr>
+<td colspan="3"><img src="./img/viz_landscape.jpg" width="740" alt="Visualization in landscape"></td>
+</tr>
+</table>
+
 ## Getting Started
 
 ### 1. Build the phone app
@@ -76,6 +97,7 @@ entry/        # Main module: pages, services, UI components
 common/       # Audio pipeline (capture / EQ / noise suppression), TCP senders, viz data source
 tools/        # libdf build script and DeepFilterNet patch
 picture/      # App icon assets
+img/          # Screenshots used in this README
 ```
 
 ## Acknowledgments

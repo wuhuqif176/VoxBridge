@@ -33,6 +33,27 @@ VoxBridge 可將 HarmonyOS 手機變為高品質的 PC 麥克風。
 - 淺色/深色顯示模式、五套主題色、沉浸式材質與鎖定畫面媒體工作階段卡片
 
 
+## 軟體截圖
+
+<table>
+<tr>
+<td><img src="./img/home.jpg" width="240" alt="連接"></td>
+<td><img src="./img/live.jpg" width="240" alt="串流"></td>
+<td><img src="./img/viz_spectrum.jpg" width="240" alt="電平圖"></td>
+</tr>
+<tr>
+<td><img src="./img/viz_meter.jpg" width="240" alt="電平表"></td>
+<td><img src="./img/settings.jpg" width="240" alt="設定"></td>
+<td><img src="./img/discovery.jpg" width="240" alt="附近的電腦"></td>
+</tr>
+<tr>
+<td colspan="3"><img src="./img/live_landscape.jpg" width="740" alt="橫屏串流"></td>
+</tr>
+<tr>
+<td colspan="3"><img src="./img/viz_landscape.jpg" width="740" alt="橫屏視覺化"></td>
+</tr>
+</table>
+
 ## 使用說明
 
 ### 1. 建置手機端
@@ -76,6 +97,7 @@ entry/        # 應用主模組（頁面/服務/元件）
 common/       # 音訊管線（擷取/等化/降噪）、TCP 傳送、視覺化資料源
 tools/        # libdf 建置腳本與 DeepFilterNet patch
 picture/      # 應用圖示素材
+img/          # 本文件使用的截圖
 ```
 
 ## 致謝

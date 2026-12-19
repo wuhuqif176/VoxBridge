@@ -6,7 +6,7 @@
 
 <br>
 
-<b>English</b> | <a href="./README_zh-cn.md">简体中文</a> | <a href="./README_zh-tw.md">繁體中文</a>
+<b>简体中文</b> | <a href="./README_zh-tw.md">繁體中文</a>
 
 <br>
 
@@ -18,88 +18,88 @@
 <br>
 <br>
 
-VoxBridge turns your HarmonyOS phone into a high-quality microphone for your PC.
+VoxBridge 可将 HarmonyOS 手机变为高品质的 PC 麦克风。
 
-Native HarmonyOS app · LAN streaming · MicYou desktop compatible
+原生鸿蒙应用 · 局域网串流 · MicYou 桌面端兼容
 
 </div>
 
-## Features
+## 主要功能
 
-- Capture voice at up to 48 kHz / 24 bit, with automatic downgrade to 16 kHz / 16 bit on weak networks
-- On-device audio chain: 8-band RBJ equalizer, input gain, limiter and DeepFilterNet3 noise suppression
-- Four real-time visualizations (spectrum, waveform, level meter and ripple) switched from a segmented control, with adaptive portrait and landscape layouts
-- Stream to the MicYou desktop app (port 9123) or any VoxBridge-protocol receiver (port 9000); receivers on the same LAN are discovered automatically over mDNS
-- Light/dark display modes, five accent color themes, immersive materials and a lock-screen media session card
+- 以最高 48 kHz / 24 bit 采集人声（弱网自动降级至 16 kHz / 16 bit）
+- 端上音频链路：8 段 RBJ 均衡器、输入增益、限幅器与 DeepFilterNet3 降噪
+- 四种实时可视化（电平图、波形、电平表、涟漪），通过胶囊分段条切换，横竖屏自适应布局
+- 双协议串流：MicYou 桌面端（端口 9123）或任意 VoxBridge 协议接收端（端口 9000）；同一局域网内的接收端支持 mDNS 自动发现
+- 浅色/深色显示模式、五套主题色、沉浸式材质与锁屏媒体会话卡片
 
 
-## Screenshots
+## 软件截图
 
 <table>
 <tr>
-<td><img src="./img/home.jpg" width="240" alt="Connect"></td>
-<td><img src="./img/live.jpg" width="240" alt="Streaming"></td>
-<td><img src="./img/viz_spectrum.jpg" width="240" alt="Spectrum"></td>
+<td><img src="./img/home.jpg" width="240" alt="连接"></td>
+<td><img src="./img/live.jpg" width="240" alt="串流"></td>
+<td><img src="./img/viz_spectrum.jpg" width="240" alt="电平图"></td>
 </tr>
 <tr>
-<td><img src="./img/settings.jpg" width="240" alt="Settings"></td>
-<td><img src="./img/discovery.jpg" width="240" alt="Nearby computers"></td>
+<td><img src="./img/settings.jpg" width="240" alt="设置"></td>
+<td><img src="./img/discovery.jpg" width="240" alt="附近的电脑"></td>
 <td></td>
 </tr>
 </table>
 
-## Getting Started
+## 使用指南
 
-### 1. Build the phone app
+### 1. 构建手机端
 
-1. Install [DevEco Studio](https://developer.huawei.com/consumer/cn/deveco-studio/) (HarmonyOS API 26).
-2. Open the project and enable **Automatically generate signature** in `File > Project Structure > Signing Configs`.
-3. Run the `entry` module on your device.
+1. 安装 [DevEco Studio](https://developer.huawei.com/consumer/cn/deveco-studio/)（HarmonyOS API 26）
+2. 打开项目，在 `File > Project Structure > Signing Configs` 勾选 **Automatically generate signature** 完成自动签名
+3. 连接设备，运行 `entry` 模块
 
-The DeepFilterNet static library ships with the repo (`entry/libs/arm64-v8a/libdf.a`), so no extra build step is needed; see `tools/` if you want to rebuild it.
+DeepFilterNet 静态库已随仓库提供（`entry/libs/arm64-v8a/libdf.a`），无需额外编译；如需重构建参见 `tools/`。
 
-### 2. Set up the PC receiver
+### 2. 运行 PC 接收端
 
-Install the MicYou desktop app on your PC and make sure the phone and the PC are on the same LAN. Open **Target Endpoint → Nearby Computers** in VoxBridge and pick the discovered receiver, or enter its IP address and port manually.
+在 PC 上安装 MicYou 桌面端，确保手机与 PC 处于同一局域网。打开 VoxBridge 的「目标端点 → 附近的电脑」选择自动发现的接收端，或手动填入 IP 与端口。
 
-VoxBridge also speaks its own minimal TCP protocol (port 9000, see [Streaming Protocols](#streaming-protocols) below), handy if you want to write your own receiver.
+VoxBridge 同时支持自有的极简 TCP 协议（端口 9000，见下方「串流协议」），方便你编写自己的接收端。
 
-### 3. Route through a virtual microphone
+### 3. 接入虚拟麦克风
 
-Install [VB-CABLE](https://vb-audio.com/Cable/) or any virtual audio device, select it as the receiver's output device, then pick it as the microphone in your call, game, streaming or recording app.
+安装 [VB-CABLE](https://vb-audio.com/Cable/) 或任意虚拟声卡，在接收端选择其为输出设备，然后在通话、游戏、直播或录音软件中选择该虚拟麦克风。
 
-## Streaming Protocols
+## 串流协议
 
-| Mode | Port | Frame format | Payload |
+| 模式 | 端口 | 帧格式 | 负载 |
 | --- | --- | --- | --- |
-| VoxBridge receiver | TCP 9000 | `[type u8][len u32 LE]` | `type=1` config (sample rate / channels / bits), `type=2` PCM16 |
-| MicYou desktop | TCP 9123 | `[0x4D696359][len i32 BE]` + protobuf | Audio packet (PCM16 / PCM24 / float32), 12-byte ASCII handshake |
+| VoxBridge 接收器 | TCP 9000 | `[type u8][len u32 LE]` | `type=1` 配置帧（采样率/声道/位深），`type=2` PCM16 |
+| MicYou 桌面端 | TCP 9123 | `[0x4D696359][len i32 BE]` + protobuf | 音频包（PCM16 / PCM24 / float32），12 字节 ASCII 握手 |
 
-A config frame is always sent right after connecting and re-sent whenever weak-network downgrade kicks in.
+连接后首帧必为配置帧；弱网降级时自动重发配置帧。
 
-Implementation: `common/src/main/ets/model/TcpClientManager.ets` (VoxBridge) · `MicYouProto.ets` / `MicYouTcpClient.ets` (MicYou).
+实现：`common/src/main/ets/model/TcpClientManager.ets`（VoxBridge）· `MicYouProto.ets` / `MicYouTcpClient.ets`（MicYou）。
 
-## Technology
+## 技术堆叠
 
-- Phone app: ArkTS, ArkUI, HarmonyOS API 26
-- Audio: DeepFilterNet3 noise suppression (`libdf.a`), RBJ biquad EQ, FFT visualization
+- 手机端：ArkTS、ArkUI、HarmonyOS API 26
+- 音频：DeepFilterNet3 降噪（`libdf.a`）、RBJ 双二阶 EQ、FFT 可视化
 
-## Project Structure
+## 项目结构
 
 ```
-entry/        # Main module: pages, services, UI components
-common/       # Audio pipeline (capture / EQ / noise suppression), TCP senders, viz data source
-tools/        # libdf build script and DeepFilterNet patch
-picture/      # App icon assets
-img/          # Screenshots used in this README
+entry/        # 应用主模块（页面/服务/组件）
+common/       # 音频管线（采集/EQ/降噪）、TCP 发送、可视化数据源
+tools/        # libdf 构建脚本与 DeepFilterNet patch
+picture/      # 应用图标素材
+img/          # 本文档使用的截图
 ```
 
-## Acknowledgments
+## 致谢
 
-Special thanks to [Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) for open-sourcing DeepFilterNet, which powers VoxBridge's noise suppression.
+特别感谢 [Rikorose/DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) 开源 DeepFilterNet，为 VoxBridge 提供降噪能力。
 
-VoxBridge is protocol-compatible with the MicYou desktop app, which also inspired its streaming design.
+VoxBridge 与 MicYou 桌面端协议兼容，其串流设计亦受其启发。
 
-## License
+## 许可证
 
-This project is licensed under the [MIT License](./LICENSE). The bundled `entry/libs/arm64-v8a/libdf.a` is a static build of DeepFilterNet v0.5.6 (MIT); see the third-party notice in LICENSE.
+本项目基于 [MIT License](./LICENSE) 开源。随库附带的 `entry/libs/arm64-v8a/libdf.a` 为 DeepFilterNet v0.5.6（MIT）的静态构建，详见 LICENSE 中的第三方声明。

@@ -1,9 +1,10 @@
 import { curves } from '@kit.ArkUI';
+import { Motion } from './Motion';
 import { StreamService } from '../services/StreamService';
 import { EqStage, EqBandParams, EqBandType, EqPresets, EQ_BAND_COUNT, MicLogger } from 'common';
 import { AudioSlider } from './AudioSlider';
+import { HelpDot } from './HelpDot';
 import { AudioSwitch } from './AudioSwitch';
-import { Mat } from './Materials';
 
 interface EqPresetChip {
   name: string;
@@ -12,6 +13,17 @@ interface EqPresetChip {
 
 @Component
 export struct ConfigSections {
+  @StorageProp('themeAccent') accentHex: string = '#007AFF';
+  @StorageProp('themeAccentRgb') accentRgb: string = '0,122,255';
+
+  private accentColor(): string {
+    return this.accentHex;
+  }
+
+  private accentSoft(alpha: number): string {
+    return `rgba(${this.accentRgb},${alpha})`;
+  }
+
   @StorageLink('cfgSource') sourceChoice: number = 0;
   @StorageLink('cfgRate') rateChoice: number = 0;
   @StorageLink('cfgBits') bitsChoice: number = 0;
@@ -36,6 +48,13 @@ export struct ConfigSections {
   @State configExpanded: boolean = false;
   @State eqCurveWidth: number = 0;
   @State eqBodyH: number = 0;
+  @State eqFoldH: number = 0;
+  @State sourceBodyH: number = 0;
+  @State sourceFoldH: number = 0;
+  @State paramBodyH: number = 0;
+  @State paramFoldH: number = 0;
+  @State nrBodyH: number = 0;
+  @State nrFoldH: number = 0;
   @State segIndex: number = 0;
   @StorageProp('cfgEqBypass') eqBypass: boolean = true;
   @StorageProp('cfgEqPreset') eqPreset: string = 'flat';
@@ -44,16 +63,16 @@ export struct ConfigSections {
   @StorageProp('cfgEqBands') eqBands: EqBandParams[] = [];
   @StorageProp('rateDowngraded') rateDowngraded: boolean = false;
   showEq: boolean = true;
-  // 说明: 弹出式配置卡传入 true——隐藏摘要折叠行，分段内容常驻展开（不可折叠）。
+  // 弹出式配置卡传入 true，隐藏摘要折叠行，分段内容常驻展开（不可折叠）。
   segmentFlat: boolean = false;
   private svc: StreamService = StreamService.getInstance();
   private curveEq: EqStage = new EqStage();
-  private bandSliderWidths: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
-  // 说明: 必须为 @State——onAreaChange 回填后需触发重渲染，否则分段滑块 thumb 初始按 0 宽度计算不可见。
+  // 必须为 @State，onAreaChange 回填后需触发重渲染，否则分段滑块 thumb 初始按 0 宽度计算不可见。
   @State segBarWidth: number = 0;
-  private foldCurve: curves.ICurve = curves.springMotion(0.4, 0.9);
+  // 动效参数修订号（@Prop），变化时本组件重建，折叠/滑块过渡读取最新 Motion.fold / pop 曲线。
+  @Prop animRev: number = 0;
 
-  // 说明: forceDark=true 时（Live 深色 sheet 专用）忽略系统主题令牌，改用深色字面量。
+  // forceDark=true 时（Live 深色 sheet 专用）忽略系统主题令牌，改用深色字面量。
   // Connect segmentMode 不传 forceDark，保持系统主题跟随，二者互不影响。
   private txtPrimary(): ResourceColor {
     return this.forceDark ? '#F0F0F2' : $r('app.color.text_primary');
@@ -80,7 +99,7 @@ export struct ConfigSections {
 
   private pillBgColor(selected: boolean): ResourceColor {
     if (selected) {
-      return $r('app.color.accent');
+      return this.accentColor();
     }
     return this.forceDark ? '#1AFFFFFF' : $r('app.color.btn_unselected_bg');
   }
@@ -99,9 +118,84 @@ export struct ConfigSections {
 
   private presetBorder(selected: boolean): BorderOptions {
     if (selected && this.forceDark) {
-      return { width: 1, color: '#800A84FF' };
+      return { width: 1, color: this.accentSoft(0.5) };
     }
     return { width: 0 };
+  }
+
+  private foldCurve(): curves.ICurve {
+    return this.animRev >= 0 ? Motion.fold : Motion.fold;
+  }
+
+  // 二级配置分区（音源/音频参数/降噪/参数均衡器）统一采用「显式折叠」：
+  // 内容恒挂载由 Scroll 解除高度约束测高，点击时 animateTo(Motion.fold) 把折叠高度在 0↔内容高度间弹簧过渡，
+  // 外层按 foldH 裁剪高度；内容常驻测量，使用弹性高度过渡。
+  private toggleSection(which: number): void {
+    this.getUIContext().animateTo({ curve: this.foldCurve() }, (): void => {
+      if (which === 0) {
+        this.expandSource = !this.expandSource;
+        this.sourceFoldH = this.expandSource ? this.sourceBodyH : 0;
+      } else if (which === 1) {
+        this.expandParam = !this.expandParam;
+        this.paramFoldH = this.expandParam ? this.paramBodyH : 0;
+      } else {
+        this.expandNr = !this.expandNr;
+        this.nrFoldH = this.expandNr ? this.nrBodyH : 0;
+      }
+    });
+  }
+
+  private toggleEq(): void {
+    this.getUIContext().animateTo({ curve: this.foldCurve() }, (): void => {
+      this.expandEq = !this.expandEq;
+      this.eqFoldH = this.expandEq ? this.eqBodyH : 0;
+    });
+  }
+
+  private openEq(): void {
+    if (this.expandEq) {
+      return;
+    }
+    this.getUIContext().animateTo({ curve: this.foldCurve() }, (): void => {
+      this.expandEq = true;
+      this.eqFoldH = this.eqBodyH;
+    });
+  }
+
+  private onSourceBody(h: number): void {
+    if (h > 0 && Math.abs(h - this.sourceBodyH) > 0.5) {
+      this.sourceBodyH = h;
+      if (this.expandSource) {
+        this.sourceFoldH = h;
+      }
+    }
+  }
+
+  private onParamBody(h: number): void {
+    if (h > 0 && Math.abs(h - this.paramBodyH) > 0.5) {
+      this.paramBodyH = h;
+      if (this.expandParam) {
+        this.paramFoldH = h;
+      }
+    }
+  }
+
+  private onNrBody(h: number): void {
+    if (h > 0 && Math.abs(h - this.nrBodyH) > 0.5) {
+      this.nrBodyH = h;
+      if (this.expandNr) {
+        this.nrFoldH = h;
+      }
+    }
+  }
+
+  private onEqBody(h: number): void {
+    if (h > 0 && Math.abs(h - this.eqBodyH) > 0.5) {
+      this.eqBodyH = h;
+      if (this.expandEq) {
+        this.eqFoldH = h;
+      }
+    }
   }
 
   private sourceName(choice: number): string {
@@ -235,12 +329,12 @@ export struct ConfigSections {
     return '';
   }
 
-  // 说明: 频段数量以 eqBands 实际长度为准（服务层保证 8 段），未就绪时回落常量。
+  // 频段数量以 eqBands 实际长度为准（服务层保证 8 段），未就绪时回落常量。
   private bandCount(): number {
     return this.eqBands.length > 0 ? this.eqBands.length : EQ_BAND_COUNT;
   }
 
-  // 说明: 频段下标序列，供 ForEach 动态生成圆点/网格/滑块行（按段数自动伸缩）。
+  // 频段下标序列，供 ForEach 动态生成圆点/网格/滑块行（按段数自动伸缩）。
   private eqBandIndices(): number[] {
     const arr: number[] = [];
     for (let i = 0; i < this.bandCount(); i++) {
@@ -249,7 +343,7 @@ export struct ConfigSections {
     return arr;
   }
 
-  // 说明: 频率轴标签：千赫以上用 k 缩写（1k/1.8k/16k），其余原样。
+  // 频率轴标签：千赫以上用 k 缩写（1k/1.8k/16k），其余原样。
   private eqFreqLabel(freqHz: number): string {
     if (freqHz >= 1000) {
       const k = freqHz / 1000;
@@ -258,7 +352,7 @@ export struct ConfigSections {
     return `${freqHz}`;
   }
 
-  // 说明: 主曲线竖网格线与频标刻度：边缘 + 全部控制点频率，随段数伸缩。
+  // 主曲线竖网格线与频标刻度：边缘 + 全部控制点频率，随段数伸缩。
   private eqGridFreqs(): number[] {
     return [50, 100, 180, 300, 550, 1000, 1800, 3000, 8000, 16000];
   }
@@ -268,19 +362,6 @@ export struct ConfigSections {
       return this.eqBands[i];
     }
     return EqPresets.defaultBands()[i];
-  }
-
-  private bandPct(i: number): number {
-    return (this.bandAt(i).gainDb + 12) / 24 * 100;
-  }
-
-  private bandFillLeft(i: number): string {
-    const p = this.bandPct(i);
-    return p >= 50 ? '50%' : `${p}%`;
-  }
-
-  private bandFillWidth(i: number): string {
-    return `${Math.abs(this.bandPct(i) - 50)}%`;
   }
 
   private bandGainText(i: number): string {
@@ -299,24 +380,7 @@ export struct ConfigSections {
     return `Q ${this.bandAt(i).q.toFixed(2)}`;
   }
 
-  private onBandTouch(event: TouchEvent, index: number): void {
-    if (event.type !== TouchType.Down && event.type !== TouchType.Move) {
-      return;
-    }
-    const width = this.bandSliderWidths[index];
-    if (width <= 0) {
-      return;
-    }
-    let pct = event.touches[0].x / width;
-    if (pct < 0) {
-      pct = 0;
-    } else if (pct > 1) {
-      pct = 1;
-    }
-    this.svc.setEqBandGain(index, Math.round((pct * 24 - 12) * 10) / 10);
-  }
-
-  // 说明: ±0.1dB 微调——步进按钮供手机端精细调节，夹取 ±12 后按 0.1 取整。
+  // ±0.1dB 微调，步进按钮供手机端精细调节，夹取 ±12 后按 0.1 取整。
   private nudgeBandGain(index: number, delta: number): void {
     const g = Math.max(-12, Math.min(12, this.bandAt(index).gainDb + delta));
     this.svc.setEqBandGain(index, Math.round(g * 10) / 10);
@@ -355,7 +419,7 @@ export struct ConfigSections {
     return this.rateChoice === 1 ? 48000 : 16000;
   }
 
-  // 说明: 曲线锚定——级联响应叠加各控制点残差修正（对数频率 smoothstep 插值，首尾向原始响应锥形收敛），
+  // 曲线锚定，级联响应叠加各控制点残差修正（对数频率 smoothstep 插值，首尾向原始响应锥形收敛），
   // 保证曲线 C1 连续平滑穿过全部 5 个控制点；残差为 0 时与纯级联响应完全一致。
   private eqAnchorResiduals(): number[] {
     const residuals: number[] = [];
@@ -366,7 +430,7 @@ export struct ConfigSections {
     return residuals;
   }
 
-  // 说明: smoothstep 三次插值——端点值保持不变、端点斜率为 0（C1 连续），
+  // smoothstep 三次插值，端点值保持不变、端点斜率为 0（C1 连续），
   // 残差修正经它插值后在频段频率处不再产生折角，且仍精确穿过全部控制点。
   private eqSmoothstep(t: number): number {
     return t * t * (3 - 2 * t);
@@ -407,14 +471,14 @@ export struct ConfigSections {
     return raw + correction;
   }
 
-  // 说明: Path.commands 官方文档规定单位为 px（物理像素），而图表几何全部按 vp 计算，
+  // Path.commands 单位为 px，而图表几何按 vp 计算，
   // 必须用 vp2px 换算后再拼命令串，否则曲线按 1/密度 比例缩小渲染，永远拟合不了圆点。
   private eqCmdScale(): number {
     const s = this.getUIContext().vp2px(1);
     return s > 0 ? s : 1;
   }
 
-  // 说明: 三次样条曲线生成——以控制点为骨架的 Catmull-Rom/Hermite 样条转为三次贝塞尔（C 命令）串：
+  // 三次样条曲线生成，以控制点为骨架的 Catmull-Rom/Hermite 样条转为三次贝塞尔（C 命令）串：
   // 极值控制点（左右斜率异号）切线置 0，隆起/凹陷的圆顶正好落在控制点上（圆润过渡无 V 字折角）；
   // 非极值点切线取 Fritsch-Carlson 调和平均（防过冲），并按该频段 Q 值调制幅度（1/√q，高 Q 收紧低 Q 平缓）；
   // 端点用单侧差分。全曲线 C1 连续平滑穿过全部控制点。
@@ -453,7 +517,7 @@ export struct ConfigSections {
     return cmd;
   }
 
-  // 说明: 主曲线骨架=边缘+全部控制点：左右边缘取级联响应边界值（shelf 台阶），中间 N 个为控制点圆点坐标。
+  // 主曲线骨架=边缘+全部控制点：左右边缘取级联响应边界值（shelf 台阶），中间 N 个为控制点圆点坐标。
   private eqCurveStrokeCommands(): string {
     this.curveEq.setBands(this.eqBands, this.eqPreviewSampleRate());
     const residuals = this.eqAnchorResiduals();
@@ -492,7 +556,7 @@ export struct ConfigSections {
     return y;
   }
 
-  // 说明: mini 预览曲线与主曲线同源样条，仅坐标映射不同（8~162 宽 44 高小图）。
+  // mini 预览曲线与主曲线同源样条，仅坐标映射不同（8~162 宽 44 高小图）。
   private eqMiniCurveCommands(): string {
     this.curveEq.setBands(this.eqBands, this.eqPreviewSampleRate());
     const residuals = this.eqAnchorResiduals();
@@ -547,7 +611,7 @@ export struct ConfigSections {
     }
   }
 
-  // 说明: @Builder 按值传递状态变量不会触发 UI 刷新（官方文档规则），
+  // @Builder 按值传递状态变量不会触发 UI 刷新。
   // 因此以下 Pill/Header 均为专用 Builder，仅在内部直接读取 this 状态，
   // 参数只传常量（索引/文案），保证选中态、禁用态、展开态实时刷新。
 
@@ -660,10 +724,14 @@ export struct ConfigSections {
   SourceHeader() {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
-        Text('音源')
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.txtPrimary())
+Row({ space: 4 }) {
+          Text('音源')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.txtPrimary())
+          HelpDot({ text: '音源：决定采集通路与系统并发策略，通话增强（VOICE_COMMUNICATION，系统回声消除，其它应用抢占时更稳）；原始 MIC 不附加处理；语音识别适合转写；语音消息支持系统降噪/人声增强。' })
+        }
+        .alignItems(VerticalAlign.Center)
         Text(this.sourceName(this.sourceChoice))
           .fontSize(12)
           .fontColor(this.txtHint())
@@ -678,13 +746,13 @@ export struct ConfigSections {
         .height(40)
         .textAlign(TextAlign.Center)
         .rotate({ angle: this.expandSource ? 90 : 0 })
-        .animation({ curve: this.foldCurve })
+        .animation({ curve: this.foldCurve() })
     }
     .width('100%')
     .height(48)
     .onClick(() => {
       MicLogger.info('fold tap: source');
-      this.expandSource = !this.expandSource;
+      this.toggleSection(0);
     })
   }
 
@@ -692,10 +760,14 @@ export struct ConfigSections {
   ParamHeader() {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
-        Text('音频参数')
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.txtPrimary())
+Row({ space: 4 }) {
+          Text('音频参数')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.txtPrimary())
+          HelpDot({ text: '采样率越高频响越宽（48kHz 覆盖到 24kHz）；位深越高动态范围越大（16bit≈96dB，24bit≈144dB）；单声道占带宽最小，立体声需设备支持且部分机型为伪立体声。' })
+        }
+        .alignItems(VerticalAlign.Center)
         Text(this.paramSummary())
           .fontSize(12)
           .fontColor(this.txtHint())
@@ -710,13 +782,13 @@ export struct ConfigSections {
         .height(40)
         .textAlign(TextAlign.Center)
         .rotate({ angle: this.expandParam ? 90 : 0 })
-        .animation({ curve: this.foldCurve })
+        .animation({ curve: this.foldCurve() })
     }
     .width('100%')
     .height(48)
     .onClick(() => {
       MicLogger.info('fold tap: param');
-      this.expandParam = !this.expandParam;
+      this.toggleSection(1);
     })
   }
 
@@ -724,10 +796,14 @@ export struct ConfigSections {
   NrHeader() {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
-        Text('降噪')
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.txtPrimary())
+Row({ space: 4 }) {
+          Text('降噪')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.txtPrimary())
+          HelpDot({ text: '降噪：「模式」仅对「语音消息」音源生效；DeepFilterNet3 为端侧神经网络降噪（强制 48kHz/单声道），强度档实时生效；嘈杂环境模式=语音消息源+人声降噪+DF3 极致两级串联。' })
+        }
+        .alignItems(VerticalAlign.Center)
         Text(this.nrSummary())
           .fontSize(12)
           .fontColor(this.txtHint())
@@ -742,13 +818,13 @@ export struct ConfigSections {
         .height(40)
         .textAlign(TextAlign.Center)
         .rotate({ angle: this.expandNr ? 90 : 0 })
-        .animation({ curve: this.foldCurve })
+        .animation({ curve: this.foldCurve() })
     }
     .width('100%')
     .height(48)
     .onClick(() => {
       MicLogger.info('fold tap: nr');
-      this.expandNr = !this.expandNr;
+      this.toggleSection(2);
     })
   }
 
@@ -756,10 +832,14 @@ export struct ConfigSections {
   EqHeader() {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
-        Text('参数均衡器')
-          .fontSize(14)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.txtPrimary())
+Row({ space: 4 }) {
+          Text('参数均衡器')
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.txtPrimary())
+          HelpDot({ text: '参数均衡器：8 段滤波（低架/峰值/高架），按频点增益与 Q 值调整音色；曲线为级联频响叠加控制点修正；预设含平直/人声增强/低切防喷/明亮；旁通=跳过 EQ。' })
+        }
+        .alignItems(VerticalAlign.Center)
         Text(this.eqSummary())
           .fontSize(12)
           .fontColor(this.txtHint())
@@ -774,13 +854,13 @@ export struct ConfigSections {
         .height(40)
         .textAlign(TextAlign.Center)
         .rotate({ angle: this.expandEq ? 90 : 0 })
-        .animation({ curve: this.foldCurve })
+        .animation({ curve: this.foldCurve() })
     }
     .width('100%')
     .height(48)
     .onClick(() => {
       MicLogger.info('fold tap: eq');
-      this.expandEq = !this.expandEq;
+      this.toggleEq();
     })
   }
 
@@ -794,7 +874,6 @@ export struct ConfigSections {
     }
     .width('100%')
     .padding({ top: 4 })
-    .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
   }
 
   @Builder
@@ -805,7 +884,7 @@ export struct ConfigSections {
       .height(40)
       .layoutWeight(1)
       .borderRadius(20)
-      .backgroundColor(this.sourceChoice === idx ? $r('app.color.accent') : $r('app.color.btn_unselected_bg'))
+      .backgroundColor(this.sourceChoice === idx ? this.accentColor() : $r('app.color.btn_unselected_bg'))
       .opacity(this.probing ? 0.35 : 1)
       .textAlign(TextAlign.Center)
       .onClick(() => {
@@ -836,9 +915,25 @@ export struct ConfigSections {
   SourceSection() {
     Column() {
       this.SourceHeader()
-      if (this.expandSource) {
-        this.SourcePills()
+      Scroll() {
+        Column() {
+          this.SourcePills()
+        }
+        .width('100%')
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h = newArea.height;
+          if (typeof h === 'number') {
+            this.onSourceBody(h);
+          }
+        })
       }
+      .width('100%')
+      .height(this.sourceFoldH)
+      .align(Alignment.Top)
+      .clip(true)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+      .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.PARENT_FIRST })
     }
     .width('100%')
   }
@@ -890,16 +985,31 @@ export struct ConfigSections {
       .alignItems(VerticalAlign.Top)
     }
     .width('100%')
-    .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
   }
 
   @Builder
   ParamSection() {
     Column() {
       this.ParamHeader()
-      if (this.expandParam) {
-        this.ParamPills()
+      Scroll() {
+        Column() {
+          this.ParamPills()
+        }
+        .width('100%')
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h = newArea.height;
+          if (typeof h === 'number') {
+            this.onParamBody(h);
+          }
+        })
       }
+      .width('100%')
+      .height(this.paramFoldH)
+      .align(Alignment.Top)
+      .clip(true)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+      .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.PARENT_FIRST })
     }
     .width('100%')
   }
@@ -992,34 +1102,37 @@ export struct ConfigSections {
       }
     }
     .width('100%')
-    .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
   }
 
   @Builder
   NrSection() {
     Column() {
       this.NrHeader()
-      if (this.expandNr) {
-        this.NrPills()
+      Scroll() {
+        Column() {
+          this.NrPills()
+        }
+        .width('100%')
+        .onAreaChange((_oldArea: Area, newArea: Area) => {
+          const h = newArea.height;
+          if (typeof h === 'number') {
+            this.onNrBody(h);
+          }
+        })
       }
+      .width('100%')
+      .height(this.nrFoldH)
+      .align(Alignment.Top)
+      .clip(true)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+      .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.PARENT_FIRST })
     }
     .width('100%')
   }
 
   private gainText(): string {
     return `${this.gainDb > 0 ? '+' : ''}${this.gainDb.toFixed(1)} dB`;
-  }
-
-  private showLimiterHint(): void {
-    try {
-      this.getUIContext().getPromptAction().showToast({
-        message: '当声音过大导致破音时，自动压低音量保护听感。',
-        duration: 2500,
-        systemMaterial: Mat.toast
-      });
-    } catch (error) {
-      // 提示展示失败时忽略，不影响主流程
-    }
   }
 
   @Builder
@@ -1030,11 +1143,12 @@ export struct ConfigSections {
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.txtPrimary())
+        HelpDot({ text: '输入增益：对采集后的数字信号整体放大/衰减（-24~+24dB，0.5dB 步进），提升音量偏小的麦克风；过高会触发限幅，0.0dB 为直通。' })
         Blank()
         Text(this.gainText())
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.accent'))
+          .fontColor(this.accentColor())
       }
       .width('100%')
       .alignItems(VerticalAlign.Center)
@@ -1054,17 +1168,7 @@ export struct ConfigSections {
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.txtPrimary())
-            Column() {
-              SymbolGlyph($r('sys.symbol.questionmark_circle'))
-                .fontSize(14)
-                .fontColor([this.txtHint()])
-            }
-            .width(20)
-            .height(20)
-            .justifyContent(FlexAlign.Center)
-            .onClick(() => {
-              this.showLimiterHint();
-            })
+            HelpDot({ text: '限制器（LIMIT）：平滑压低超过约 -0.1dBFS 的峰值，防止增益过大时爆音/削波；关闭后峰值可能被硬削波（CLIP）。' })
           }
           .alignItems(VerticalAlign.Center)
           Text('平滑过载峰值，防止声音破音')
@@ -1110,7 +1214,7 @@ export struct ConfigSections {
         Text('-12').fontSize(7.5).fontColor(this.forceDark ? '#6A6A72' : $r('app.color.text_hint')).position({ x: 0, y: 110 })
         Path()
           .commands(this.eqCurveFillCommands())
-          .fill(this.forceDark ? '#120A84FF' : $r('app.color.accent_10'))
+          .fill(this.forceDark ? this.accentSoft(0.07) : this.accentSoft(0.10))
           .strokeOpacity(0)
           .width(this.eqCurveWidth)
           .height(124)
@@ -1118,7 +1222,7 @@ export struct ConfigSections {
         Path()
           .commands(this.eqCurveStrokeCommands())
           .fillOpacity(0)
-          .stroke(this.forceDark ? '#FF0A84FF' : $r('app.color.accent'))
+          .stroke(this.forceDark ? this.accentColor() : this.accentColor())
           .strokeWidth(2)
           .strokeLineCap(LineCapStyle.Round)
           .width(this.eqCurveWidth)
@@ -1126,7 +1230,7 @@ export struct ConfigSections {
           .position({ x: 0, y: 0 })
         ForEach(this.eqBandIndices(), (i: number) => {
           Circle({ width: 9, height: 9 })
-            .fill($r('app.color.accent'))
+            .fill(this.accentColor())
             .stroke(Color.White)
             .strokeWidth(1.5)
             .position({ x: this.eqBandDotX(i), y: this.eqBandDotY(i) })
@@ -1163,8 +1267,8 @@ export struct ConfigSections {
           .borderRadius(10)
           .fontSize(10.5)
           .fontWeight(FontWeight.Bold)
-          .fontColor(this.forceDark ? '#FF409CFF' : $r('app.color.accent'))
-          .backgroundColor(this.forceDark ? '#260A84FF' : $r('app.color.accent_10'))
+          .fontColor(this.forceDark ? this.accentColor() : this.accentColor())
+          .backgroundColor(this.forceDark ? this.accentSoft(0.15) : this.accentSoft(0.10))
           .textAlign(TextAlign.Center)
         Text(this.eqBandName(i))
           .fontSize(11)
@@ -1206,41 +1310,27 @@ export struct ConfigSections {
           .onClick(() => {
             this.nudgeBandGain(i, -0.1);
           })
-        Stack({ alignContent: Alignment.Start }) {
-          Column()
-            .width('100%')
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor(this.forceDark ? '#21FFFFFF' : $r('app.color.clip_idle'))
-            .position({ x: 0, y: 11.5 })
-          Column()
-            .width(1)
-            .height(9)
-            .backgroundColor(this.forceDark ? '#47FFFFFF' : $r('app.color.text_subtitle'))
-            .position({ x: '50%', y: 8.5 })
-          Column()
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor($r('app.color.accent'))
-            .position({ x: this.bandFillLeft(i), y: 11.5 })
-            .width(this.bandFillWidth(i))
-          Circle({ width: 14, height: 14 })
-            .fill(Color.White)
-            .shadow({ radius: 4, color: '#59333333', offsetY: 1 })
-            .position({ x: `${this.bandPct(i)}%`, y: 6 })
-            .markAnchor({ x: 7 })
-        }
-        .layoutWeight(1)
-        .height(26)
-        .onAreaChange((oldArea: Area, newArea: Area) => {
-          const w = newArea.width;
-          if (typeof w === 'number') {
-            this.bandSliderWidths[i] = w;
-          }
+        // 统一使用系统 Slider（与输入增益、动效滑块同款胶囊轨道+圆形滑块），
+        // 原生手势接管横向拖拽，配合下导航条 scrollable(false) 杜绝拖滑块切页。
+        Slider({
+          value: this.bandAt(i).gainDb,
+          min: -12,
+          max: 12,
+          step: 0.1,
+          style: SliderStyle.OutSet
         })
-        .onTouch((event: TouchEvent) => {
-          this.onBandTouch(event, i);
-        })
+          .layoutWeight(1)
+          .selectedColor(this.accentColor())
+          .trackColor(this.forceDark ? '#21FFFFFF' : $r('app.color.clip_idle'))
+          .blockColor(Color.White)
+          .blockBorderColor(this.forceDark ? '#33FFFFFF' : $r('app.color.clip_idle'))
+          .blockBorderWidth(1)
+          .onChange((value: number) => {
+            const g = Math.round(value * 10) / 10;
+            if (g !== this.bandAt(i).gainDb) {
+              this.svc.setEqBandGain(i, g);
+            }
+          })
         Text('+')
           .width(26)
           .height(26)
@@ -1255,9 +1345,9 @@ export struct ConfigSections {
           })
       }
       .width('100%')
-      .height(26)
+      .height(34)
       .alignItems(VerticalAlign.Center)
-      .margin({ top: 4, bottom: 6 })
+      .margin({ top: 4, bottom: 2 })
     }
     .width('100%')
   }
@@ -1266,22 +1356,22 @@ export struct ConfigSections {
   EqMiniPreview() {
     Row({ space: 14 }) {
       Stack({ alignContent: Alignment.Start }) {
-        Column().width(154).height(1).backgroundColor('#17FFFFFF').position({ x: 8, y: 24 })
-        Column().width(1).height(32).backgroundColor('#0DFFFFFF').position({ x: 47, y: 6 })
-        Column().width(1).height(32).backgroundColor('#0DFFFFFF').position({ x: 86, y: 6 })
-        Column().width(1).height(32).backgroundColor('#0DFFFFFF').position({ x: 125, y: 6 })
+        Column().width(154).height(1).backgroundColor(this.forceDark ? '#17FFFFFF' : 'rgba(0,0,0,0.12)').position({ x: 8, y: 24 })
+        Column().width(1).height(32).backgroundColor(this.forceDark ? '#0DFFFFFF' : 'rgba(0,0,0,0.06)').position({ x: 47, y: 6 })
+        Column().width(1).height(32).backgroundColor(this.forceDark ? '#0DFFFFFF' : 'rgba(0,0,0,0.06)').position({ x: 86, y: 6 })
+        Column().width(1).height(32).backgroundColor(this.forceDark ? '#0DFFFFFF' : 'rgba(0,0,0,0.06)').position({ x: 125, y: 6 })
         Path()
           .commands(this.eqMiniCurveCommands())
           .fillOpacity(0)
-          .stroke(this.eqBypass ? '#FF55555F' : $r('app.color.accent'))
+          .stroke(this.eqBypass ? (this.forceDark ? '#FF55555F' : $r('app.color.text_hint')) : this.accentColor())
           .strokeWidth(1.8)
           .strokeLineCap(LineCapStyle.Round)
           .width(170)
           .height(44)
           .position({ x: 0, y: 0 })
         Circle({ width: 6, height: 6 })
-          .fill(this.eqBypass ? '#FF55555F' : $r('app.color.accent'))
-          .stroke(this.eqBypass ? '#4DFFFFFF' : Color.White)
+          .fill(this.eqBypass ? (this.forceDark ? '#FF55555F' : $r('app.color.text_hint')) : this.accentColor())
+          .stroke(this.eqBypass ? (this.forceDark ? '#4DFFFFFF' : 'rgba(0,0,0,0.2)') : Color.White)
           .strokeWidth(1.2)
           .position({ x: this.eqMiniFreqX(this.bandAt(Math.floor(this.bandCount() / 2)).freqHz), y: this.eqMiniGainY(this.bandAt(Math.floor(this.bandCount() / 2)).gainDb) })
           .markAnchor({ x: 3, y: 3 })
@@ -1292,16 +1382,16 @@ export struct ConfigSections {
       Text('调节 ›')
         .fontSize(12.5)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.eqBypass ? '#FF55555F' : $r('app.color.accent'))
+        .fontColor(this.eqBypass ? (this.forceDark ? '#FF55555F' : $r('app.color.text_hint')) : this.accentColor())
     }
     .width('100%')
     .padding({ left: 14, right: 14, top: 10, bottom: 10 })
     .borderRadius(12)
-    .backgroundColor('#E6161619')
+    // 折叠预览底色随主题，深色面板（Live 深色 sheet）用深底，浅色设置卡内用浅色内嵌底，避免「一级黑、点进去白」。
+    .backgroundColor(this.forceDark ? '#E6161619' : 'rgba(0,0,0,0.04)')
     .margin({ top: 2 })
-    .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
     .onClick(() => {
-      this.expandEq = true;
+      this.openEq();
     })
   }
 
@@ -1312,7 +1402,7 @@ export struct ConfigSections {
       if (!this.expandEq) {
         this.EqMiniPreview()
       }
-      // 说明: 展开体常挂载——Scroll 对子组件施加无限高度约束，内容恒按自然高度测量（onAreaChange 回填 eqBodyH），
+      // 展开体常挂载，Scroll 对子组件施加无限高度约束，内容恒按自然高度测量（onAreaChange 回填 eqBodyH），
       // 外层在 0 与自然高度之间做高度/透明度动画并裁剪，实现展开/折叠卡片动画（替代 if 挂载的瞬时跳变）。
       Scroll() {
         Column() {
@@ -1320,6 +1410,7 @@ export struct ConfigSections {
             Text('旁通')
               .fontSize(12)
               .fontColor(this.txtHint())
+            HelpDot({ text: '旁通：开启后跳过整个 EQ 滤波链路，保持原始频响；关闭后应用当前预设与各频段增益。' })
             AudioSwitch({ isOn: this.eqBypass, dark: this.forceDark })
           }
           .width('100%')
@@ -1343,9 +1434,9 @@ export struct ConfigSections {
                 .height(32)
                 .borderRadius(16)
                 .padding({ left: 15, right: 15 })
-                .fontColor(chip.name === this.eqPreset ? (this.forceDark ? '#FF409CFF' : $r('app.color.accent')) : (this.forceDark ? '#C7C7CC' : $r('app.color.text_secondary')))
+                .fontColor(chip.name === this.eqPreset ? (this.forceDark ? this.accentColor() : this.accentColor()) : (this.forceDark ? '#C7C7CC' : $r('app.color.text_secondary')))
                 .fontWeight(chip.name === this.eqPreset ? FontWeight.Medium : FontWeight.Normal)
-                .backgroundColor(chip.name === this.eqPreset ? (this.forceDark ? '#290A84FF' : $r('app.color.accent_10')) : (this.forceDark ? '#FF2A2A31' : $r('app.color.btn_unselected_bg')))
+                .backgroundColor(chip.name === this.eqPreset ? (this.forceDark ? this.accentSoft(0.16) : this.accentSoft(0.10)) : (this.forceDark ? '#FF2A2A31' : $r('app.color.btn_unselected_bg')))
                 .border(this.presetBorder(chip.name === this.eqPreset))
                 .onClick(() => {
                   this.svc.setEqPreset(chip.name);
@@ -1358,20 +1449,19 @@ export struct ConfigSections {
         .width('100%')
         .onAreaChange((_oldArea: Area, newArea: Area) => {
           const h = newArea.height;
-          if (typeof h === 'number' && h > 0) {
-            this.eqBodyH = h;
+          if (typeof h === 'number') {
+            this.onEqBody(h);
           }
         })
       }
       .width('100%')
-      .height(this.expandEq ? this.eqBodyH : 0)
-      .opacity(this.expandEq ? 1 : 0)
+      .height(this.eqFoldH)
+      .align(Alignment.Top)
       .clip(true)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.None)
-      // 说明: 展开体高度恒等于内容高度（自身无滚动余量），嵌套滚动手势全部转发父级页面，避免拦截滑动。
+      // 展开体高度由 animateTo(Motion.fold) 显式驱动（0↔eqBodyH），恒等于内容高度，手势转发父级页面。
       .nestedScroll({ scrollForward: NestedScrollMode.PARENT_FIRST, scrollBackward: NestedScrollMode.PARENT_FIRST })
-      .animation({ duration: 300, curve: Curve.EaseInOut })
     }
     .width('100%')
   }
@@ -1414,13 +1504,13 @@ export struct ConfigSections {
         .height(40)
         .textAlign(TextAlign.Center)
         .rotate({ angle: this.configExpanded ? 90 : 0 })
-        .animation({ curve: this.foldCurve })
+        .animation({ curve: this.foldCurve() })
     }
     .width('100%')
     .height(44)
     .onClick(() => {
       MicLogger.info(this.configExpanded ? 'cfg card fold' : 'cfg card expand');
-      this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
+      this.getUIContext().animateTo({ curve: Motion.fold }, (): void => {
         this.configExpanded = !this.configExpanded;
       });
     })
@@ -1432,14 +1522,14 @@ export struct ConfigSections {
       Text(label)
         .fontSize(12.5)
         .fontWeight(this.segIndex === index ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.segIndex === index ? $r('app.color.accent') : $r('app.color.text_secondary'))
+        .fontColor(this.segIndex === index ? this.accentColor() : $r('app.color.text_secondary'))
     }
     .layoutWeight(1)
     .height(36)
     .justifyContent(FlexAlign.Center)
     .onClick(() => {
       MicLogger.info(`seg tap: ${index}`);
-      this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
+      this.getUIContext().animateTo({ curve: Motion.pop }, (): void => {
         this.segIndex = index;
       });
     })
@@ -1455,7 +1545,7 @@ export struct ConfigSections {
         .margin({ left: 4 })
         .backgroundColor($r('app.color.seg_thumb_bg'))
         .translate({ x: this.segThumbOffset() })
-        .animation({ curve: curves.springMotion(0.35, 0.85) })
+        .animation({ curve: Motion.pop })
       Row() {
         this.SegmentItem(0, '音源')
         this.SegmentItem(1, '参数')
@@ -1503,7 +1593,7 @@ export struct ConfigSections {
     .height(this.segHeight())
     .barHeight(0)
     .onChange((index: number) => {
-      this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
+      this.getUIContext().animateTo({ curve: Motion.pop }, (): void => {
         this.segIndex = index;
       });
     })
@@ -1521,7 +1611,7 @@ export struct ConfigSections {
             this.SegmentTabs()
           }
           .width('100%')
-          .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
+          .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve() }))
         }
       } else {
         Column({ space: this.forceDark ? 16 : 0 }) {

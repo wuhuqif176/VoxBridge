@@ -22,19 +22,15 @@ VoxBridge turns your HarmonyOS phone into a high-quality microphone for your PC.
 
 Native HarmonyOS app · LAN streaming · MicYou desktop compatible
 
-<br>
-
-*This project was built by AI under human supervision.*
-
 </div>
 
 ## Features
 
-- Capture voice at up to 48 kHz / 24 bit (auto downgrades to 16 kHz / 16 bit on weak networks)
-- Process audio on-device: 5-band RBJ equalizer, AGC, limiter and DeepFilterNet3 noise suppression
-- Watch four real-time visualizations — spectrum, waveform, level meter and ripple — switchable via a draggable floating dock, adaptive to both orientations
-- Stream to the MicYou desktop app (port 9123) or any VoxBridge-protocol receiver (port 9000)
-- Light/dark themes, immersive materials and a lock-screen media session card
+- Capture voice at up to 48 kHz / 24 bit, with automatic downgrade to 16 kHz / 16 bit on weak networks
+- On-device audio chain: 8-band RBJ equalizer, input gain, limiter and DeepFilterNet3 noise suppression
+- Four real-time visualizations (spectrum, waveform, level meter and ripple) switched from a segmented control, with adaptive portrait and landscape layouts
+- Stream to the MicYou desktop app (port 9123) or any VoxBridge-protocol receiver (port 9000); receivers on the same LAN are discovered automatically over mDNS
+- Light/dark display modes, five accent color themes, immersive materials and a lock-screen media session card
 
 ## Screenshots
 
@@ -66,7 +62,7 @@ The DeepFilterNet static library ships with the repo (`entry/libs/arm64-v8a/libd
 
 ### 2. Set up the PC receiver
 
-Install the MicYou desktop app on your PC and make sure the phone and the PC are on the same LAN, then enter the PC's IP address and port 9123 in VoxBridge.
+Install the MicYou desktop app on your PC and make sure the phone and the PC are on the same LAN. Open **Target Endpoint → Nearby Computers** in VoxBridge and pick the discovered receiver, or enter its IP address and port manually.
 
 VoxBridge also speaks its own minimal TCP protocol (port 9000, see [Streaming Protocols](#streaming-protocols) below), handy if you want to write your own receiver.
 
@@ -96,7 +92,6 @@ Implementation: `common/src/main/ets/model/TcpClientManager.ets` (VoxBridge) · 
 entry/        # Main module: pages, services, UI components
 common/       # Audio pipeline (capture / EQ / noise suppression), TCP senders, viz data source
 tools/        # libdf build script and DeepFilterNet patch
-docs/         # Design-review mockups and implementation audit report
 picture/      # App icon assets
 ```
 

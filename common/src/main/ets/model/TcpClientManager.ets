@@ -16,8 +16,8 @@ export interface AudioStreamDesc {
   sampleBits: number;
 }
 
-// 说明: TCP 侧质量指标快照（F4 口径）：queueLevel=当前水位 0..1；enqueuedChunks/droppedChunks/reconnectCount
-// 为自 connect() 起的累计值，消费方（StreamService）用采样差值算窗口化丢弃率。
+// TCP 质量指标快照：queueLevel 为当前水位 0..1；enqueuedChunks/droppedChunks/reconnectCount
+// 为自 connect() 起的累计值，StreamService 用采样差值计算窗口化丢弃率。
 export interface TcpQualityMetrics {
   state: TcpState;
   queueLevel: number;
@@ -93,7 +93,7 @@ export class TcpClientManager implements AudioTcpSender {
     };
   }
 
-  // 说明: 网络恢复等场景立即触发一次重连：仅清掉等待定时器立即执行，
+  // 网络恢复等场景立即触发一次重连：仅清掉等待定时器立即执行，
   // 重连次数仍按原节奏累计（不清 8 次上限与延迟序列，退避策略本体保持）。
   kickReconnect(): void {
     if (this.currentState !== TcpState.RECONNECT_WAIT) {

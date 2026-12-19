@@ -3,17 +3,16 @@ import { wifiManager } from '@kit.ConnectivityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { MicLogger } from '../utils/Logger';
 
-// 说明: 网络快照（F4 口径）：online=是否有默认网络；bearer ∈ wifi/cellular/ethernet/unknown；
-// quality ∈ good/fair/weak（优/中/弱徽章）。netOnline/netBearer/netQuality AppStorage 写入由 StreamService 消费回调完成。
+// 网络快照：online 是否有默认网络；bearer 为 wifi/cellular/ethernet/unknown；
+// quality 为 good/fair/weak。netOnline/netBearer/netQuality 由 StreamService 消费回调写入。
 export interface NetSnapshot {
   online: boolean;
   bearer: string;
   quality: string;
 }
 
-// 说明: 网络质量评分（connect.html 规格2）：WiFi 按 RSSI（≥-60 优 / ≥-75 中 / 更差 弱）；
-// 以太网稳定评优；蜂窝无信号强度来源保守评中；读不到信息时保守评中。
-// 队列水位/丢弃率融合在 StreamService（F4/3），本类只负责 net 侧观测。
+// 网络质量评分：WiFi 按 RSSI（≥-60 优 / ≥-75 中 / 其余弱）；以太网评优；蜂窝或无法读取时评中。
+// 串流期间的质量以丢包率为主，由 StreamService 合并判定。
 export class NetInfoService {
   private static instance: NetInfoService | null = null;
   private static readonly WIFI_RSSI_GOOD: number = -60;
@@ -24,6 +23,7 @@ export class NetInfoService {
   private listener: (snapshot: NetSnapshot) => void = (): void => {};
   private pollTimer: number = -1;
   private lastSnapshot: NetSnapshot | null = null;
+  private foreground: boolean = true;
 
   static getInstance(): NetInfoService {
     if (NetInfoService.instance === null) {
@@ -48,7 +48,7 @@ export class NetInfoService {
     }
   }
 
-  // 说明: 订阅网络状态（事件 + 5s RSSI 轮询双驱动，快照变化才回调），重复调用只换 listener 不会重复建连。
+  // 订阅网络状态（事件 + 5s RSSI 轮询双驱动，快照变化才回调），重复调用只换 listener 不会重复建连。
   startWatch(listener: (snapshot: NetSnapshot) => void): void {
     this.listener = listener;
     if (this.netConn === null) {
@@ -70,19 +70,49 @@ export class NetInfoService {
           MicLogger.warn(`网络监听注册失败: ${error.message}`);
         }
       });
-      this.pollTimer = setInterval((): void => {
-        this.probeAndReport();
-      }, NetInfoService.POLL_INTERVAL_MS);
+      this.startPolling();
     }
-    this.probeAndReport();
+    if (this.foreground) {
+      this.probeAndReport();
+    }
+  }
+
+  // 前后台切换，退后台时停掉 5s RSSI/能力轮询（仅保留系统网络事件驱动），
+  // 避免熄屏期间周期唤醒；回前台立即补一次探测并恢复轮询。
+  setForeground(foreground: boolean): void {
+    if (this.foreground === foreground) {
+      return;
+    }
+    this.foreground = foreground;
+    if (!foreground) {
+      this.stopPolling();
+      return;
+    }
+    this.startPolling();
+    if (this.netConn !== null) {
+      this.probeAndReport();
+    }
+  }
+
+  private startPolling(): void {
+    if (this.netConn === null || this.pollTimer !== -1 || !this.foreground) {
+      return;
+    }
+    this.pollTimer = setInterval((): void => {
+      this.probeAndReport();
+    }, NetInfoService.POLL_INTERVAL_MS);
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer !== -1) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = -1;
+    }
   }
 
   stopWatch(): void {
     this.listener = (): void => {};
-    if (this.pollTimer >= 0) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = -1;
-    }
+    this.stopPolling();
     const conn = this.netConn;
     if (conn !== null) {
       conn.unregister((error: BusinessError): void => {

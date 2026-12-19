@@ -7,6 +7,7 @@ const AV_SESSION_TAG = 'HarmonyMicLive';
 const AV_ASSET_ID = 'harmonymic-live';
 
 export class AvSessionService {
+  private static readonly METADATA_SYNC_INTERVAL_SEC: number = 5;
   private session: avSession.AVSession | null = null;
   private endpoint: string = '';
   private activatedAtMs: number = 0;
@@ -83,6 +84,7 @@ export class AvSessionService {
     this.applyPlaybackState(muted);
   }
 
+  // 锁屏媒体卡时长按 5s 粒度刷新，逐秒 setAVMetadata 会在后台/熄屏持续产生 IPC 与系统 UI 刷新。
   syncElapsed(): void {
     if (this.session === null) {
       return;
@@ -91,11 +93,14 @@ export class AvSessionService {
     if (elapsedSec === this.lastElapsedSec) {
       return;
     }
+    if (this.lastElapsedSec >= 0 && elapsedSec - this.lastElapsedSec < AvSessionService.METADATA_SYNC_INTERVAL_SEC) {
+      return;
+    }
     this.lastElapsedSec = elapsedSec;
     this.applyMetadata();
   }
 
-  // 说明: 直播页时长展示数据源（mm:ss 格式化由消费方完成）；会话未激活时返回 0。
+  // 直播页时长展示数据源（mm:ss 格式化由消费方完成）；会话未激活时返回 0。
   getElapsedSec(): number {
     if (this.session === null || this.activatedAtMs === 0) {
       return 0;
@@ -111,7 +116,7 @@ export class AvSessionService {
     const metadata: avSession.AVMetadata = {
       assetId: AV_ASSET_ID,
       title: 'VoxBridge',
-      artist: `直播中 → ${this.endpoint}`,
+      artist: `正在串流 → ${this.endpoint}`,
       subtitle: this.endpoint,
       duration: Math.max(0, this.lastElapsedSec) * 1000
     };

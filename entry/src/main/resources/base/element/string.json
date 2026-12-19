@@ -2,11 +2,11 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "module description"
+      "value": "VoxBridge 主模块：手机端网络麦克风串流与端侧音频处理"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "description"
+      "value": "VoxBridge 串流入口"
     },
     {
       "name": "EntryAbility_label",

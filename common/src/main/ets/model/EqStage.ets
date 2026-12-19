@@ -13,8 +13,7 @@ export interface EqBandParams {
   q: number;
 }
 
-// 说明: EQ 固定 8 段（S4-RoundZG 由 5 段扩展）：新增 180/550/1800 Hz 峰值段，
-// 原 100/300/1k/3k/8k 锚点全部保留，旧 5 段持久化设置可按频率 1:1 迁移。
+// EQ 固定 8 段：含 180/550/1800 Hz 峰值段与 100/300/1k/3k/8k 锚点。
 export const EQ_BAND_COUNT = 8;
 
 export class EqPresets {

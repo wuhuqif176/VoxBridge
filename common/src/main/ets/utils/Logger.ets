@@ -5,7 +5,13 @@ const TAG = 'HarmonyMic';
 
 export class MicLogger {
   private static lines: string[] = [];
+  private static version: number = 0;
   private static readonly MAX_LINES: number = 300;
+
+  // 日志版本号，UI 只在版本变化时重新拉取日志文本，避免 500ms 周期无意义 join/重绘。
+  static getVersion(): number {
+    return MicLogger.version;
+  }
 
   static debug(message: string): void {
     hilog.debug(DOMAIN, TAG, '%{public}s', message);
@@ -33,6 +39,7 @@ export class MicLogger {
 
   static clear(): void {
     MicLogger.lines = [];
+    MicLogger.version += 1;
   }
 
   private static append(level: string, message: string): void {
@@ -42,6 +49,7 @@ export class MicLogger {
     if (MicLogger.lines.length > MicLogger.MAX_LINES) {
       MicLogger.lines.splice(0, MicLogger.lines.length - MicLogger.MAX_LINES);
     }
+    MicLogger.version += 1;
   }
 
   private static pad(value: number): string {

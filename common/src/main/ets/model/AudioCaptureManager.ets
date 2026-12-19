@@ -119,11 +119,11 @@ export class AudioCaptureManager {
     if (actual !== null) {
       this.config = actual;
       this.notifyState(true,
-        `录音中 ${actual.sampleRate}Hz ${actual.sampleBits}bit ${actual.channels}声道 (${this.getSourceName(actual.source)})`);
+        `采集中 ${actual.sampleRate}Hz ${actual.sampleBits}bit ${actual.channels}声道 (${this.getSourceName(actual.source)})`);
       return actual;
     }
     this.notifyState(true,
-      `录音中 ${config.sampleRate}Hz ${config.sampleBits}bit ${config.channels}声道 (${this.getSourceName(config.source)})`);
+      `采集中 ${config.sampleRate}Hz ${config.sampleBits}bit ${config.channels}声道 (${this.getSourceName(config.source)})`);
     return config;
   }
 

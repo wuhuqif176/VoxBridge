@@ -10,6 +10,8 @@ export interface RenderOpts {
   h: number;
   scale: number;
   pageMode: boolean;
+  // 仅频谱柱状图需要 FFT 前推（tick）；波形/电平/涟漪视图跳过大算力 FFT。
+  spectrum: boolean;
 }
 
 const VIZ_BAR_BARS = 48;
@@ -32,6 +34,7 @@ export class VizRenderer {
   private wavePhaseDeg: number = 0;
   private smoothLevel: number = 0;
   private isDark: boolean = false;
+  private accentRgb: string = '0,122,255';
   private peakHold: Float32Array = new Float32Array(VIZ_BAR_BARS);
   private waveCacheMin: Float32Array = new Float32Array(400);
   private waveCacheMax: Float32Array = new Float32Array(400);
@@ -40,6 +43,10 @@ export class VizRenderer {
     this.context = context;
     this.onDbText = onDbText;
     this.peakHold.fill(VIZ_CHART_DB_FLOOR);
+  }
+
+  setAccentRgb(rgb: string): void {
+    this.accentRgb = rgb;
   }
 
   setDark(isDark: boolean): void {
@@ -60,7 +67,9 @@ export class VizRenderer {
       this.emitDb('RMS -- dB · 峰值 -- dB', false);
       return;
     }
-    viz.tick();
+    if (opts.spectrum) {
+      viz.tick();
+    }
     this.tickCount++;
     this.wavePhaseDeg = (this.wavePhaseDeg + 4.7) % 360;
     let rms = viz.getRmsDb(true);
@@ -83,7 +92,7 @@ export class VizRenderer {
     } else {
       this.drawIdle(w, h, opts.scale, opts.pageMode);
     }
-    if (this.tickCount % 3 === 0) {
+    if (this.tickCount % 5 === 0) {
       this.emitDb(`RMS ${fmtDb(viz.getRmsDb(true))} dB · 峰值 ${fmtDb(viz.getPeakDb(true))} dB`,
         viz.isClipping(true));
     }
@@ -101,12 +110,12 @@ export class VizRenderer {
   }
 
   private accent(alpha: number): string {
-    const rgb = this.isDark ? '58,155,255' : '0,125,255';
+    const rgb = this.accentRgb;
     return `rgba(${rgb},${alpha})`;
   }
 
   private levelColor(t: number, alpha: number): string {
-    let rgb = this.isDark ? '58,155,255' : '0,125,255';
+    let rgb = this.accentRgb;
     if (t > 0.9) {
       rgb = '244,67,54';
     } else if (t > 0.7) {
@@ -125,7 +134,7 @@ export class VizRenderer {
     return scale;
   }
 
-  // 说明: 网格刻度统一字号——频谱 dB 刻度/频率刻度/波形参考线标签共用，保证两图观感一致。
+  // 网格刻度统一字号，频谱 dB 刻度/频率刻度/波形参考线标签共用，保证两图观感一致。
   private gridLabelSize(fs: number): number {
     return Math.max(11, Math.round(9 * fs));
   }
@@ -173,7 +182,7 @@ export class VizRenderer {
     const ctx = this.context;
     ctx.clearRect(x, y, w, h);
     if (pageMode) {
-      // 全屏页保留实心面板底；卡片态不填充，透出 systemMaterial 卡片材质与光晕背景
+      // 全屏页保留实心面板底；卡片态不填充，由 VizCard 的实心深色卡底与光晕背景透出
       ctx.fillStyle = this.panelColor(pageMode);
       ctx.beginPath();
       ctx.roundRect(x, y, w, h, 16);
@@ -195,7 +204,7 @@ export class VizRenderer {
     const ctx = this.context;
     const ss = this.strokeScale(opts.scale);
     const fs = this.fontScale(opts.scale);
-    const pad = 8 * ss;
+    const pad = 12 * ss;
     const showText = hh >= 110;
     this.drawPanel(x, y, w, hh, opts.pageMode, '电平图', showText, pad, fs);
     const labelW = showText ? 26 * fs : 4 * ss;
@@ -314,7 +323,7 @@ export class VizRenderer {
     const ctx = this.context;
     const ss = this.strokeScale(opts.scale);
     const fs = this.fontScale(opts.scale);
-    const pad = 8 * ss;
+    const pad = 12 * ss;
     const showText = hh >= 110;
     this.drawPanel(x, y, w, hh, opts.pageMode, '波形图', showText, pad, fs);
     const labelW = showText ? 26 * fs : 4 * ss;
@@ -340,7 +349,7 @@ export class VizRenderer {
     if (showText) {
       ctx.textBaseline = 'middle';
     }
-    // 说明: 参考线标签垂直间距不足字高 1.3 倍时跳过后者（-6dB 优先保留），防卡片高度不足时 -6dB/-12dB 文字重叠。
+    // 参考线标签垂直间距不足字高 1.3 倍时跳过后者（-6dB 优先保留），防卡片高度不足时 -6dB/-12dB 文字重叠。
     let lastRefLabelY = -Number.MAX_VALUE;
     for (let ri = 0; ri < VIZ_WAVE_REF_DB.length; ri++) {
       const amp = Math.pow(10, VIZ_WAVE_REF_DB[ri] / 20);
@@ -617,7 +626,7 @@ export class VizRenderer {
     return (v + 60) / 60;
   }
 
-  // 说明: 胶囊路径（圆角 = 高度一半），配合 clip() 使用
+  // 胶囊路径（圆角 = 高度一半），配合 clip() 使用
   private capsulePath(bx: number, by: number, bw: number, bh: number): void {
     const ctx = this.context;
     const r = bh / 2;
@@ -727,16 +736,103 @@ export class VizRenderer {
     ctx.textAlign = 'left';
   }
 
+  // 卡片态电平表：居中绘制 PRE/POST 双胶囊轨、刻度与图例；空间不足时回退单条电平。
   private drawMeterCompact(viz: AudioVizManager, w: number, h: number): void {
     const ctx = this.context;
-    const bh = 14;
-    const by = Math.floor((h - bh) / 2);
-    if (by < 2 || w < 40) {
+    if (w < 150 || h < 110) {
+      const bh = 14;
+      const by = Math.floor((h - bh) / 2);
+      if (by < 2 || w < 40) {
+        return;
+      }
+      this.meterTrack(0, by, w, bh, false);
+      this.meterCover(0, by, w, bh, viz.getRmsDb(true));
+      this.meterHoldLine(0, by, w, bh, viz.getPeakDb(true), false);
       return;
     }
-    this.meterTrack(0, by, w, bh, false);
-    this.meterCover(0, by, w, bh, viz.getRmsDb(true));
-    this.meterHoldLine(0, by, w, bh, viz.getPeakDb(true), false);
+    const padX = 18;
+    const labelW = 44;
+    const bx = padX + labelW;
+    const bw = w - bx - padX;
+    if (bw < 80) {
+      return;
+    }
+    const barH = 18;
+    const gap = 40;
+    const totalH = barH * 2 + gap + 46;
+    let y0 = Math.floor((h - totalH) / 2);
+    if (y0 < 10) {
+      y0 = 10;
+    }
+    const preY = y0;
+    const postY = y0 + barH + gap;
+    const scaleY = postY + barH + 16;
+    const legendY = postY + barH + 34;
+    ctx.save();
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = '600 11vp sans-serif';
+    ctx.fillStyle = '#9A9AA6';
+    ctx.fillText('PRE', padX, preY + barH / 2);
+    ctx.fillText('POST', padX, postY + barH / 2);
+
+    // 轨道底 + 实际电平
+    ctx.fillStyle = '#1E1E24';
+    ctx.beginPath();
+    ctx.roundRect(bx, preY, bw, barH, barH / 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.roundRect(bx, postY, bw, barH, barH / 2);
+    ctx.fill();
+    this.meterTrack(bx, postY, bw, barH, false);
+    this.meterCover(bx, postY, bw, barH, viz.getRmsDb(true));
+    this.meterHoldLine(bx, postY, bw, barH, viz.getPeakDb(true), false);
+    this.meterTpLine(bx, postY, bw, barH, viz.getTruePeakDb(true));
+    this.meterTrack(bx, preY, bw, barH, true);
+    this.meterCover(bx, preY, bw, barH, viz.getRmsDb(false));
+    this.meterHoldLine(bx, preY, bw, barH, viz.getPeakDb(false), true);
+
+    // 刻度
+    const marks: number[] = [-60, -40, -20, -12, -6, -3, 0];
+    ctx.font = '9vp sans-serif';
+    ctx.fillStyle = '#60606A';
+    ctx.textBaseline = 'alphabetic';
+    for (let i = 0; i < marks.length; i++) {
+      const x = bx + this.meterPos(marks[i]) * bw;
+      if (i === 0) {
+        ctx.textAlign = 'left';
+      } else if (i === marks.length - 1) {
+        ctx.textAlign = 'right';
+      } else {
+        ctx.textAlign = 'center';
+      }
+      ctx.fillText(`${marks[i]}`, x, scaleY);
+    }
+
+    // 图例居中
+    ctx.font = '10vp sans-serif';
+    const legend: string[] = ['RMS', '峰值保持', 'True Peak'];
+    const lw0 = 8 + 4 + ctx.measureText(legend[0]).width;
+    const lw1 = 2.5 + 4 + ctx.measureText(legend[1]).width;
+    const lw2 = 2.5 + 4 + ctx.measureText(legend[2]).width;
+    const totalW = lw0 + 14 + lw1 + 14 + lw2;
+    let lx = bx + Math.max(0, (bw - totalW) / 2);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#34C759';
+    ctx.fillRect(lx, legendY - 8, 8, 8);
+    ctx.fillStyle = '#9A9AA6';
+    ctx.fillText(legend[0], lx + 12, legendY);
+    lx += lw0 + 14;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(lx, legendY - 8, 2.5, 8);
+    ctx.fillStyle = '#9A9AA6';
+    ctx.fillText(legend[1], lx + 6.5, legendY);
+    lx += lw1 + 14;
+    ctx.fillStyle = '#64D2FF';
+    ctx.fillRect(lx, legendY - 8, 2.5, 8);
+    ctx.fillStyle = '#9A9AA6';
+    ctx.fillText(legend[2], lx + 6.5, legendY);
+    ctx.restore();
   }
 
   private drawMeter(viz: AudioVizManager, w: number, h: number, scale: number, pageMode: boolean): void {
@@ -807,7 +903,7 @@ export class VizRenderer {
     ctx.textAlign = 'left';
   }
 
-  // 说明: Live 卡片底部电平条（Round Z 语义）——胶囊暗底轨全宽 rgba(12,12,16,0.82)，
+  // Live 卡片底部电平条：胶囊暗底轨全宽 rgba(12,12,16,0.82)，
   // 三段色带（绿 0-66.7% / 黄 66.7-90% / 红 90-100%）仅填充至 RMS 位置（动态变宽），
   // 白色 2px 发光峰值保持线，下方 dB 刻度行。
   drawLiveStrip(viz: AudioVizManager, w: number, h: number): void {
@@ -841,7 +937,7 @@ export class VizRenderer {
     }
     ctx.restore();
     this.meterHoldLine(0, by, w, barH, viz.getPeakDb(true), false);
-    this.meterScale(0, by + barH + 3 + 7.5, w, false, 7.5, 'rgba(255,255,255,0.38)');
+    this.meterScale(4, by + barH + 3 + 7.5, Math.max(20, w - 8), false, 7.5, 'rgba(255,255,255,0.38)');
   }
 }
 

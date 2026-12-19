@@ -1,4 +1,4 @@
-import { common, wantAgent } from '@kit.AbilityKit';
+import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -8,11 +8,15 @@ import { AudioCaptureManager, CaptureConfig, TcpClientManager, TcpState, TcpQual
 import { AvSessionService } from './AvSessionService';
 import { UiEnvService } from './UiEnvService';
 import { Mat } from '../component/Materials';
+import { Motion } from '../component/Motion';
 import audioNr from 'libaudio_nr.so';
 
 const BUNDLE_NAME = 'com.example.harmonymic';
 const ABILITY_NAME = 'EntryAbility';
 const UI_REFRESH_INTERVAL_MS = 500;
+const UI_REFRESH_BG_INTERVAL_MS = 2000;
+const BG_TASK_MAX_ATTEMPTS = 3;
+const BG_TASK_RETRY_DELAY_MS = 300;
 const CONFIG_DEBOUNCE_MS = 600;
 const PREF_NAME = 'harmonymic_settings';
 const KEY_PC_IP = 'pc_ip';
@@ -33,6 +37,9 @@ const KEY_CFG_NR = 'cfg_nr';
 const KEY_CFG_PRO_NR = 'cfg_pro_nr';
 const KEY_CFG_DF_STRENGTH = 'cfg_df_strength';
 const KEY_CFG_NOISY = 'cfg_noisy';
+const KEY_ANIM_INTENSITY = 'anim_intensity';
+const KEY_ANIM_SPEED = 'anim_speed';
+const ANIM_PERSIST_DEBOUNCE_MS = 400;
 const GAIN_PERSIST_DEBOUNCE_MS = 500;
 const EQ_PERSIST_DEBOUNCE_MS = 500;
 
@@ -48,7 +55,6 @@ const GOOD_SUSTAIN_MS = 10000;
 const RATE_ACTION_MIN_INTERVAL_MS = 30000;
 const TCP_DROP_RATE_WEAK = 0.05;
 const TCP_DROP_RATE_FAIR = 0.01;
-const TCP_QUEUE_LEVEL_WEAK = 0.8;
 const TCP_QUEUE_LEVEL_FAIR = 0.5;
 const RECOVER_TOAST_THROTTLE_MS = 30000;
 
@@ -129,6 +135,17 @@ export class StreamService {
   private eqPersistId: number = -1;
   private callInterrupted: boolean = false;
   private lastRecoverToastAt: number = 0;
+  private animPersistId: number = -1;
+  // 前后台/页面可见性，退后台(含熄屏)后停掉可视化馈送与高频 UI 刷新，只保留串流最小链路，
+  // 避免后台高负载被系统判定超出长时任务典型负载而挂起（表现为连接仍在但音频中断）并降低发热。
+  private appForeground: boolean = true;
+  private liveVisible: boolean = false;
+  private lastLogVersion: number = -1;
+  private paramGainDb: number = -1e9;
+  private paramLimiterOn: boolean | null = null;
+  private paramEqBypass: boolean | null = null;
+  private paramEqBands: EqBandParams[] | null = null;
+  private paramEqRate: number = -1;
 
   static getInstance(): StreamService {
     if (StreamService.instance === null) {
@@ -167,6 +184,136 @@ export class StreamService {
     return this.vizMgr;
   }
 
+  // 非线性动效调校，强度/速度任一变化立即重算 Motion 全部 token 并递增 animRevision，
+  // 使设置页已构建的折叠/开关过渡同步读取新曲线；拖拽结束 400ms 后落盘。
+  setAnimIntensity(value: number): void {
+    const speed = AppStorage.get<number>('cfgAnimSpeed') ?? 1.0;
+    this.applyAnimTuning(value, speed, true);
+  }
+
+  setAnimSpeed(value: number): void {
+    const intensity = AppStorage.get<number>('cfgAnimIntensity') ?? 0.5;
+    this.applyAnimTuning(intensity, value, true);
+  }
+
+  setAnimTuning(intensity: number, speed: number): void {
+    this.applyAnimTuning(intensity, speed, true);
+  }
+
+  private applyAnimTuning(intensity: number, speed: number, persist: boolean): void {
+    const i = Math.max(0, Math.min(1, intensity));
+    const s = Math.max(0.5, Math.min(1.5, speed));
+    const prevI = AppStorage.get<number>('cfgAnimIntensity') ?? 0.5;
+    const prevS = AppStorage.get<number>('cfgAnimSpeed') ?? 1.0;
+    if (i === prevI && s === prevS) {
+      return;
+    }
+    AppStorage.setOrCreate('cfgAnimIntensity', i);
+    AppStorage.setOrCreate('cfgAnimSpeed', s);
+    Motion.apply(i, s);
+    AppStorage.setOrCreate('animRevision', (AppStorage.get<number>('animRevision') ?? 0) + 1);
+    if (persist) {
+      if (this.animPersistId !== -1) {
+        clearTimeout(this.animPersistId);
+      }
+      this.animPersistId = setTimeout((): void => {
+        this.animPersistId = -1;
+        this.persistAnimTuning();
+      }, ANIM_PERSIST_DEBOUNCE_MS);
+    }
+  }
+
+  private loadAnimTuning(): void {
+    const context = this.context;
+    if (context === null) {
+      return;
+    }
+    preferences.getPreferences(context, PREF_NAME).then((store: preferences.Preferences) => {
+      const rawI = store.getSync(KEY_ANIM_INTENSITY, 0.5);
+      const rawS = store.getSync(KEY_ANIM_SPEED, 1.0);
+      const intensity = typeof rawI === 'number' ? rawI : 0.5;
+      const speed = typeof rawS === 'number' ? rawS : 1.0;
+      this.applyAnimTuning(intensity, speed, false);
+      MicLogger.info(`动效参数已载入: 强度=${intensity.toFixed(2)} 速度=${speed.toFixed(2)}x`);
+    }).catch((error: BusinessError) => {
+      MicLogger.warn(`读取动效参数失败: ${error.message}`);
+    });
+  }
+
+  private persistAnimTuning(): void {
+    const context = this.context;
+    if (context === null) {
+      return;
+    }
+    const intensity = AppStorage.get<number>('cfgAnimIntensity') ?? 0.5;
+    const speed = AppStorage.get<number>('cfgAnimSpeed') ?? 1.0;
+    preferences.getPreferences(context, PREF_NAME).then((store: preferences.Preferences) => {
+      store.putSync(KEY_ANIM_INTENSITY, intensity);
+      store.putSync(KEY_ANIM_SPEED, speed);
+      store.flush().catch((error: BusinessError) => {
+        MicLogger.warn(`保存动效参数失败: ${error.message}`);
+      });
+    }).catch((error: BusinessError) => {
+      MicLogger.warn(`保存动效参数失败: ${error.message}`);
+    });
+  }
+
+  // Ability 前后台回调（熄屏/锁屏/切后台均触发 onBackground）。
+  setAppForeground(foreground: boolean): void {
+    if (this.appForeground === foreground) {
+      return;
+    }
+    this.appForeground = foreground;
+    AppStorage.setOrCreate('appForeground', foreground);
+    NetInfoService.getInstance().setForeground(foreground);
+    this.restartUiTimer();
+    if (foreground) {
+      if (this.vizOn()) {
+        this.vizMgr.reset();
+      }
+      if (this.isRunning && !this.bgTaskRunning) {
+        MicLogger.warn('回前台发现长时任务缺失，重新申请保活');
+        this.startBgTask();
+      }
+      MicLogger.info('应用回到前台: 可视化与高频统计恢复');
+    } else {
+      MicLogger.info('应用退至后台/熄屏: 暂停可视化馈送与高频统计，仅保留串流最小链路');
+    }
+  }
+
+  // Live 页可见性（bindContentCover 打开/关闭），仅页面可见且前台时才做可视化采样。
+  setLiveVisible(visible: boolean): void {
+    if (this.liveVisible === visible) {
+      return;
+    }
+    this.liveVisible = visible;
+    if (visible && this.vizOn()) {
+      this.vizMgr.reset();
+    }
+  }
+
+  private vizOn(): boolean {
+    return this.appForeground && this.liveVisible;
+  }
+
+  private restartUiTimer(): void {
+    if (this.uiTimerId !== -1) {
+      clearInterval(this.uiTimerId);
+      this.uiTimerId = -1;
+    }
+    const intervalMs = this.appForeground ? UI_REFRESH_INTERVAL_MS : UI_REFRESH_BG_INTERVAL_MS;
+    this.uiTimerId = setInterval(() => {
+      this.publishStats();
+    }, intervalMs);
+  }
+
+  private setChanged<T>(key: string, value: T): void {
+    const prev = AppStorage.get<T>(key);
+    if (prev !== value) {
+      AppStorage.setOrCreate<T>(key, value);
+    }
+  }
+
   init(context: common.UIAbilityContext, autoProbe: boolean): void {
     if (this.context !== null) {
       return;
@@ -182,6 +329,11 @@ export class StreamService {
     AppStorage.setOrCreate('cfgNoisy', false);
     AppStorage.setOrCreate('vizMuted', false);
     AppStorage.setOrCreate('vizStreaming', false);
+    // 实时质量显示用，丢包率(%)与发送队列块数（串流中由 publishStats 刷新）。
+    AppStorage.setOrCreate('statLossPct', 0);
+    AppStorage.setOrCreate('statQueueLen', 0);
+    // 串流卡显示模式跟随 VizPage 选择（0 电平图/1 波形/2 电平表/3 涟漪），先 seed 保证卡片首帧可读。
+    AppStorage.setOrCreate('vizMode', 0);
     AppStorage.setOrCreate('vizNrActive', false);
     AppStorage.setOrCreate('vizMgr', this.vizMgr);
     AppStorage.setOrCreate('micOccupied', false);
@@ -191,6 +343,12 @@ export class StreamService {
     AppStorage.setOrCreate('statBytes', '0 B');
     AppStorage.setOrCreate('statQueue', '队列 0 块 · 丢弃 0 块');
     AppStorage.setOrCreate('statLog', '');
+    AppStorage.setOrCreate('appForeground', true);
+    // 非线性动效可调参数（强度 0..1 / 速度 0.5..1.5x），默认标准档，异步载入上次持久化值。
+    AppStorage.setOrCreate('cfgAnimIntensity', 0.5);
+    AppStorage.setOrCreate('cfgAnimSpeed', 1.0);
+    AppStorage.setOrCreate('animRevision', 0);
+    Motion.apply(0.5, 1.0);
     AppStorage.setOrCreate('pcIp', '');
     AppStorage.setOrCreate('pcPort', '9000');
     AppStorage.setOrCreate('rxKind', 'harmonymic');
@@ -269,14 +427,23 @@ export class StreamService {
         this.handleNetSnapshot(snapshot);
       });
     }
-    this.uiTimerId = setInterval(() => {
-      this.publishStats();
-    }, UI_REFRESH_INTERVAL_MS);
+    try {
+      backgroundTaskManager.on('continuousTaskCancel',
+        (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
+          this.bgTaskRunning = false;
+          MicLogger.error(`长时任务被取消: reason=${info.reason} id=${info.id}`);
+        });
+    } catch (error) {
+      const err = error as BusinessError;
+      MicLogger.warn(`注册长时任务取消监听失败: code=${err.code} ${err.message}`);
+    }
+    this.restartUiTimer();
     this.loadSavedEndpoint();
+    this.loadAnimTuning();
     this.loadGainSettings();
     this.loadEqSettings();
     this.loadMaterialSettings();
-    // 说明: 探测必须等连接配置载入完成——持久化的音源恢复后再探测，避免按默认音源探测错对象；
+    // 探测必须等连接配置载入完成，持久化的音源恢复后再探测，避免按默认音源探测错对象；
     // loadConfigChoices 内部 catch 保证永不 reject，探测不会丢。
     this.loadConfigChoices().then((): void => {
       if (autoProbe) {
@@ -341,7 +508,7 @@ export class StreamService {
     }
   }
 
-  // 说明: 连接配置弹出卡全部选择（音源/采样率/位深/声道/降噪模式/DF3 开关/强度/嘈杂模式）持久化——
+  // 连接配置弹出卡全部选择（音源/采样率/位深/声道/降噪模式/DF3 开关/强度/嘈杂模式）持久化，
   // 由 onConfigChanged 防抖回调与 setDfStrength 触发，重启后保留上一次结果。
   private async persistConfigChoices(): Promise<void> {
     const context = this.context;
@@ -411,7 +578,7 @@ export class StreamService {
     }
   }
 
-  // 说明: 沉浸光感强度（0 柔和/1 标准/2 浓郁）——按档重建 Mat 材质实例并写 AppStorage
+  // 沉浸光感强度（0 柔和/1 标准/2 浓郁），按档重建 Mat 材质实例并写 AppStorage
   // 驱动卡面字面兜底色联动；档位即强度（API 26 无数值强度参数）。
   setMaterialLevel(level: number): void {
     const clamped = Math.max(0, Math.min(2, Math.round(level)));
@@ -551,7 +718,7 @@ export class StreamService {
         const bands = this.parseEqBands(bandsRaw);
         if (bands !== null) {
           if (bands.length === 5) {
-            // 说明: 旧 5 段持久化迁移到 8 段——具名预设直接升级为 8 段新定义，
+            // 旧 5 段持久化迁移到 8 段，具名预设直接升级为 8 段新定义，
             // 自定义设置按控制点频率 1:1 映射（100/300/1k/3k/8k 锚点保留，新段增益从 0 起步）。
             const presetName = AppStorage.get<string>('cfgEqPreset') ?? EqPresets.FLAT;
             if (presetName === EqPresets.VOICE || presetName === EqPresets.LOW_CUT || presetName === EqPresets.BRIGHT) {
@@ -570,7 +737,7 @@ export class StreamService {
     }
   }
 
-  // 说明: 旧 5 段 → 8 段迁移：频率一致的控制点保留增益与 Q，新增段（180/550/1800 Hz）增益 0 起步。
+  // 旧 5 段 → 8 段迁移：频率一致的控制点保留增益与 Q，新增段（180/550/1800 Hz）增益 0 起步。
   private migrateLegacyBands(legacy: EqBandParams[]): EqBandParams[] {
     const defaults = EqPresets.defaultBands();
     const out: EqBandParams[] = [];
@@ -688,7 +855,7 @@ export class StreamService {
     return true;
   }
 
-  // 说明: 接收端类型——'harmonymic'=自有 pc-receiver（TCP 9000 小端帧），
+  // 接收端类型，'harmonymic'=自有 pc-receiver（TCP 9000 小端帧），
   // 'micyou'=MicYou 桌面端兼容协议（TCP 9123 大端帧+protobuf+握手）。
   getRxKind(): string {
     return AppStorage.get<string>('rxKind') === 'micyou' ? 'micyou' : 'harmonymic';
@@ -719,7 +886,7 @@ export class StreamService {
     }
   }
 
-  // 说明: 会话启动前按 rxKind 换装发送端实现（运行中切换类型下次启动生效；
+  // 会话启动前按 rxKind 换装发送端实现（运行中切换类型下次启动生效；
   // 旧实例 disconnect 为空操作兜底，正常路径 stop() 已先行断开）。
   private ensureSenderForRxKind(): void {
     const wantMicYou = this.getRxKind() === 'micyou';
@@ -842,7 +1009,15 @@ export class StreamService {
       return StartResult.CONNECT_FAILED;
     }
     await this.saveEndpoint(trimmedIp, String(portNumber));
-    await this.startBgTask();
+    const bgOk = await this.startBgTask();
+    if (!bgOk) {
+      MicLogger.error('后台长时任务申请失败，已取消启动 (无法保证熄屏/后台持续传输)');
+      this.tcpMgr.disconnect();
+      this.teardownNr();
+      await this.deactivateAudioSessionGuarded();
+      AppStorage.setOrCreate('streamBusy', 'idle');
+      return StartResult.INTERNAL;
+    }
     this.audioMgr.onAudioData = (buffer: ArrayBuffer): void => {
       this.handleAudioData(buffer);
     };
@@ -1012,41 +1187,73 @@ export class StreamService {
     const capBits = this.audioMgr.getSampleBits();
     const capCh = this.audioMgr.getChannelCount();
     const micMuted = AppStorage.get<boolean>('vizMuted') === true;
+    const vizOn = this.vizOn();
     if (micMuted) {
       const sil = this.silenceOf(buffer.byteLength);
-      if (this.proNrActive) {
-        this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
-        this.vizMgr.feedPost(sil, 48000, 16, 1);
-      } else {
-        this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
-        this.vizMgr.feedPost(sil, capRate, capBits, capCh);
+      if (vizOn) {
+        if (this.proNrActive) {
+          this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
+          this.vizMgr.feedPost(sil, 48000, 16, 1);
+        } else {
+          this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
+          this.vizMgr.feedPost(sil, capRate, capBits, capCh);
+        }
       }
       this.tcpMgr.enqueueData(sil);
       return;
     }
     if (this.proNrActive) {
       this.syncPipelineParams(48000);
-      this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
+      if (vizOn) {
+        this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
+      }
       const processed = audioNr.nrProcess(buffer);
       const piped = this.pipeline.process(processed, 48000, 16, 1);
-      this.vizMgr.feedPost(piped, 48000, 16, 1);
+      if (vizOn) {
+        this.vizMgr.feedPost(piped, 48000, 16, 1);
+      }
       if (piped.byteLength > 0) {
         this.tcpMgr.enqueueData(piped);
       }
     } else {
       this.syncPipelineParams(capRate);
-      this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
+      if (vizOn) {
+        this.vizMgr.feedPre(buffer, capRate, capBits, capCh);
+      }
       const piped = this.pipeline.process(buffer, capRate, capBits, capCh);
-      this.vizMgr.feedPost(piped, capRate, capBits, capCh);
-      this.tcpMgr.enqueueData(piped);
+      if (vizOn) {
+        this.vizMgr.feedPost(piped, capRate, capBits, capCh);
+      }
+      if (piped.byteLength > 0) {
+        this.tcpMgr.enqueueData(piped);
+      }
     }
   }
 
+  // 热路径（每个音频缓冲约 10~20ms 调一次），只有参数真正变化才触碰管线，
+  // 避免每帧构造数组 / 重算 biquad 系数 / 反复写 AppStorage。
   private syncPipelineParams(sampleRate: number): void {
-    this.gainStage.setGainDb(AppStorage.get<number>('cfgGainDb') ?? 0);
-    this.limiterStage.setEnabled(AppStorage.get<boolean>('cfgLimiterOn') !== false);
-    this.eqStage.setBypass(AppStorage.get<boolean>('cfgEqBypass') !== false);
-    this.eqStage.setBands(this.currentEqBands(), sampleRate);
+    const gain = AppStorage.get<number>('cfgGainDb') ?? 0;
+    if (gain !== this.paramGainDb) {
+      this.paramGainDb = gain;
+      this.gainStage.setGainDb(gain);
+    }
+    const limiterOn = AppStorage.get<boolean>('cfgLimiterOn') !== false;
+    if (limiterOn !== this.paramLimiterOn) {
+      this.paramLimiterOn = limiterOn;
+      this.limiterStage.setEnabled(limiterOn);
+    }
+    const eqBypass = AppStorage.get<boolean>('cfgEqBypass') !== false;
+    if (eqBypass !== this.paramEqBypass) {
+      this.paramEqBypass = eqBypass;
+      this.eqStage.setBypass(eqBypass);
+    }
+    const bands = this.currentEqBands();
+    if (sampleRate !== this.paramEqRate || bands !== this.paramEqBands) {
+      this.paramEqRate = sampleRate;
+      this.paramEqBands = bands;
+      this.eqStage.setBands(bands, sampleRate);
+    }
   }
 
   private async applyLiveConfig(): Promise<void> {
@@ -1188,11 +1395,25 @@ export class StreamService {
     MicLogger.info(`降噪选项可用性: STANDARD=${this.nrSupported[1]} PURE_VOCALS=${this.nrSupported[2]} FIDELITY=${this.nrSupported[3]}`);
   }
 
+  // 后台/熄屏分支只保留弱网判定采样与低频锁屏时长同步，不写任何 UI 状态；
+  // 前台分支也只写发生变化的值，避免周期性地把整棵 ArkUI 状态树标脏。
   private publishStats(): void {
-    AppStorage.setOrCreate('statConn', this.stateToText(this.tcpMgr.getState()));
-    AppStorage.setOrCreate('statBytes', formatBytes(this.tcpMgr.getTotalBytesSent()));
-    AppStorage.setOrCreate('statQueue', `队列 ${this.tcpMgr.getQueueLength()} 块 · 丢弃 ${this.tcpMgr.getDroppedChunks()} 块`);
-    AppStorage.setOrCreate('statLog', MicLogger.getRecentText());
+    if (!this.appForeground) {
+      if (this.isRunning) {
+        this.sampleTcpQuality();
+        this.evaluateQuality();
+        this.avSessionSvc.syncElapsed();
+      }
+      return;
+    }
+    this.setChanged('statConn', this.stateToText(this.tcpMgr.getState()));
+    this.setChanged('statBytes', formatBytes(this.tcpMgr.getTotalBytesSent()));
+    this.setChanged('statQueue', `队列 ${this.tcpMgr.getQueueLength()} 块 · 丢弃 ${this.tcpMgr.getDroppedChunks()} 块`);
+    const logVersion = MicLogger.getVersion();
+    if (logVersion !== this.lastLogVersion) {
+      this.lastLogVersion = logVersion;
+      this.setChanged('statLog', MicLogger.getRecentText());
+    }
     const busy = AppStorage.get<string>('streamBusy');
     let record = '空闲';
     if (busy === 'restarting') {
@@ -1200,27 +1421,30 @@ export class StreamService {
     } else if (this.isRunning && this.audioMgr.isRunning()) {
       const muted = AppStorage.get<boolean>('vizMuted') === true;
       record =
-        `录音中 · ${this.audioMgr.getSamplingRate()}Hz · ${this.audioMgr.getSampleBits()}bit · ${this.audioMgr.getChannelCount()} 声道${this.proNrActive ? ' · DF3降噪' : ''}${muted ? ' · 已静音' : ''}`;
+        `串流中 · ${this.audioMgr.getSamplingRate()}Hz · ${this.audioMgr.getSampleBits()}bit · ${this.audioMgr.getChannelCount()} 声道${this.proNrActive ? ' · DF3降噪' : ''}${muted ? ' · 已静音' : ''}`;
     } else if (this.isRunning) {
-      record = '录音中断';
+      record = '串流中断';
     }
-    AppStorage.setOrCreate('statRecord', record);
-    this.avSessionSvc.syncMuted(AppStorage.get<boolean>('vizMuted') === true);
+    this.setChanged('statRecord', record);
+    const muted = AppStorage.get<boolean>('vizMuted') === true;
+    this.avSessionSvc.syncMuted(muted);
     this.avSessionSvc.syncElapsed();
-    AppStorage.setOrCreate('statElapsedSec', this.avSessionSvc.getElapsedSec());
+    this.setChanged('statElapsedSec', this.avSessionSvc.getElapsedSec());
     if (this.isRunning) {
-      AppStorage.setOrCreate('vizStreaming', this.isRunning && this.audioMgr.isRunning());
-      AppStorage.setOrCreate('vizNrActive', this.proNrActive);
+      this.setChanged('vizStreaming', this.isRunning && this.audioMgr.isRunning());
+      this.setChanged('vizNrActive', this.proNrActive);
     }
     this.sampleTcpQuality();
+    this.setChanged('statLossPct', Math.round(this.windowDropRate * 1000) / 10);
+    this.setChanged('statQueueLen', this.tcpMgr.getQueueLength());
     this.evaluateQuality();
   }
 
   private handleNetSnapshot(snapshot: NetSnapshot): void {
     const recovered = this.netSnapshot !== null && !this.netSnapshot.online && snapshot.online;
     this.netSnapshot = snapshot;
-    AppStorage.setOrCreate('netOnline', snapshot.online);
-    AppStorage.setOrCreate('netBearer', snapshot.bearer);
+    this.setChanged('netOnline', snapshot.online);
+    this.setChanged('netBearer', snapshot.bearer);
     if (recovered && this.isRunning && this.tcpMgr.getState() === TcpState.RECONNECT_WAIT) {
       MicLogger.info('网络已恢复，立即触发重连 (退避计数保持)');
       this.tcpMgr.kickReconnect();
@@ -1239,24 +1463,29 @@ export class StreamService {
     this.lastTcpMetrics = metrics;
   }
 
+  // 串流质量以「丢包率」为主要依据（发送队列丢弃率窗口值）：
+  // ≥5% 判弱、≥1% 判中、其余判优；队列水位仅在明显积压（≥0.5）时把优降为中作辅助参考。
+  // 未串流时仍展示网络侧（WiFi RSSI）质量，供连接前参考。
   private mergedQuality(): string {
-    const snapshot = this.netSnapshot;
-    let quality: string = snapshot === null ? 'good' : snapshot.quality;
-    if (this.isRunning) {
-      if (this.windowDropRate >= TCP_DROP_RATE_WEAK || this.windowQueueLevel >= TCP_QUEUE_LEVEL_WEAK) {
-        return 'weak';
-      }
-      if (quality === 'good'
-        && (this.windowDropRate >= TCP_DROP_RATE_FAIR || this.windowQueueLevel >= TCP_QUEUE_LEVEL_FAIR)) {
-        quality = 'fair';
-      }
+    if (!this.isRunning) {
+      const snapshot = this.netSnapshot;
+      return snapshot === null ? 'good' : snapshot.quality;
     }
-    return quality;
+    if (this.windowDropRate >= TCP_DROP_RATE_WEAK) {
+      return 'weak';
+    }
+    if (this.windowDropRate >= TCP_DROP_RATE_FAIR) {
+      return 'fair';
+    }
+    if (this.windowQueueLevel >= TCP_QUEUE_LEVEL_FAIR) {
+      return 'fair';
+    }
+    return 'good';
   }
 
   private evaluateQuality(): void {
     const merged = this.mergedQuality();
-    AppStorage.setOrCreate('netQuality', merged);
+    this.setChanged('netQuality', merged);
     if (!this.isRunning || this.isRestarting) {
       this.weakSince = -1;
       this.goodSince = -1;
@@ -1620,12 +1849,7 @@ export class StreamService {
     }
   }
 
-  private async startBgTask(): Promise<void> {
-    const context = this.context;
-    if (context === undefined || context === null) {
-      MicLogger.error('无法获取上下文，长时任务未启动');
-      return;
-    }
+  private async buildBgWantAgent(): Promise<WantAgent | null> {
     try {
       const wantAgentInfo: wantAgent.WantAgentInfo = {
         wants: [{
@@ -1636,14 +1860,52 @@ export class StreamService {
         requestCode: 0,
         actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
       };
-      const agent = await wantAgent.getWantAgent(wantAgentInfo);
-      await backgroundTaskManager.startBackgroundRunning(context, ['audioRecording'], agent);
-      this.bgTaskRunning = true;
-      MicLogger.info('长时任务已启动 (audioRecording)，退后台录音不中断');
+      return await wantAgent.getWantAgent(wantAgentInfo);
     } catch (error) {
       const err = error as BusinessError;
-      MicLogger.error(`长时任务启动失败: code=${err.code} ${err.message}`);
+      MicLogger.error(`获取长时任务 WantAgent 失败: code=${err.code} ${err.message}`);
+      return null;
     }
+  }
+
+  private delayMs(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      setTimeout((): void => {
+        resolve();
+      }, ms);
+    });
+  }
+
+  // 长时任务是熄屏/退后台继续录音的唯一保活手段；申请失败必须让上层中止启动，
+  // 不能静默继续（否则前台正常、熄屏后进程被冻结，表现为连接还在但音频断流）。
+  private async startBgTask(): Promise<boolean> {
+    if (this.bgTaskRunning) {
+      return true;
+    }
+    const context = this.context;
+    if (context === null) {
+      MicLogger.error('无法获取上下文，长时任务未启动');
+      return false;
+    }
+    const agent = await this.buildBgWantAgent();
+    if (agent === null) {
+      return false;
+    }
+    for (let attempt = 1; attempt <= BG_TASK_MAX_ATTEMPTS; attempt++) {
+      try {
+        await backgroundTaskManager.startBackgroundRunning(context, ['audioRecording'], agent);
+        this.bgTaskRunning = true;
+        MicLogger.info(`长时任务已启动 (audioRecording, 第${attempt}次)，熄屏/退后台录音不中断`);
+        return true;
+      } catch (error) {
+        const err = error as BusinessError;
+        MicLogger.error(`长时任务启动失败(第${attempt}/${BG_TASK_MAX_ATTEMPTS}次): code=${err.code} ${err.message}`);
+        if (attempt < BG_TASK_MAX_ATTEMPTS) {
+          await this.delayMs(BG_TASK_RETRY_DELAY_MS * attempt);
+        }
+      }
+    }
+    return false;
   }
 
   private async stopBgTask(): Promise<void> {

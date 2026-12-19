@@ -1,12 +1,31 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { audio } from '@kit.AudioKit';
-import { curves, window } from '@kit.ArkUI';
-import { ThemeService } from 'common';
+import { ThemeService, AccentPreset } from 'common';
 import { StreamService } from '../services/StreamService';
-import { Mat } from '../component/Materials';
+import { UiEnvService, InsetsListener, WindowInsets } from '../services/UiEnvService';
+import { ConfigSections } from '../component/ConfigSections';
+import { SettingGroup } from '../component/SettingGroup';
+import { MotionTuner } from '../component/MotionTuner';
 
+// 设置页六组分层：音频 / 串流与后台 / 设备 / 外观 / 动效 / 系统，默认只展开「音频」。
+// 音频配置复用 ConfigSections。
 @Component
 export struct SettingsView {
+  @StorageProp('themeAccent') accentHex: string = '#007AFF';
+  @StorageProp('themeAccentRgb') accentRgb: string = '0,122,255';
+  @StorageProp('themeAccentId') accentId: string = 'blue';
+  @StorageProp('cfgAnimIntensity') animIntensity: number = 0.5;
+  @StorageProp('cfgAnimSpeed') animSpeed: number = 1;
+  @StorageProp('animRevision') animRevision: number = 0;
+
+  private accentColor(): string {
+    return this.accentHex;
+  }
+
+  private accentSoft(alpha: number): string {
+    return `rgba(${this.accentRgb},${alpha})`;
+  }
+
   @StorageProp('probeText') probeText: string = '能力未探测';
   @StorageProp('probing') probing: boolean = false;
   @StorageProp('statLog') logText: string = '';
@@ -14,44 +33,38 @@ export struct SettingsView {
   @StorageProp('cfgAutoRecover') autoRecover: boolean = true;
   @StorageProp('cfgAutoDowngrade') autoDowngrade: boolean = true;
   @State themeMode: number = 0;
-  @State appVersion: string = '1.0.0';
+  @State appVersion: string = '1.1';
   @State deviceList: audio.AudioDeviceDescriptors = [];
   @State selectedDeviceId: number = -1;
-  @State expandAppearance: boolean = true;
-  @State expandStreaming: boolean = true;
-  @State expandDevice: boolean = true;
-  @State expandDiagnostics: boolean = false;
-  @State expandAbout: boolean = false;
+  @State expandAudio: boolean = true;
+  @State expandStreaming: boolean = false;
+  @State expandDevice: boolean = false;
+  @State expandAppearance: boolean = false;
+  @State expandMotion: boolean = false;
+  @State expandSystem: boolean = false;
   @StorageProp('cfgMaterialLevel') materialLevel: number = 1;
   @State topPad: number = 0;
   @State bottomPad: number = 0;
   private svc: StreamService = StreamService.getInstance();
-  private foldCurve: curves.ICurve = curves.springMotion(0.4, 0.9);
+  private insetsListener: InsetsListener = (insets: WindowInsets): void => {
+    this.topPad = insets.top;
+    this.bottomPad = insets.bottom;
+  };
 
   aboutToAppear(): void {
     this.themeMode = ThemeService.getInstance().getMode();
     this.loadVersion();
     this.refreshDevices();
-    this.queryAvoidPads();
+    const env = UiEnvService.getInstance();
+    env.getInsets(this.getUIContext()).then((insets: WindowInsets): void => {
+      this.topPad = insets.top;
+      this.bottomPad = insets.bottom;
+    });
+    env.addInsetsListener(this.insetsListener);
   }
 
-  // 说明: 状态栏已隐藏，顶部以挖孔避让区、底部以导航/手势避让区为准补偿内容内边距。
-  private queryAvoidPads(): void {
-    const ui = this.getUIContext();
-    const hostCtx = ui.getHostContext();
-    if (hostCtx === undefined) {
-      return;
-    }
-    window.getLastWindow(hostCtx)
-      .then((win: window.Window) => {
-        const sys = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-        const cut = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
-        this.topPad = Math.max(ui.px2vp(sys.topRect.height), ui.px2vp(cut.topRect.height));
-        this.bottomPad = Math.max(ui.px2vp(sys.bottomRect.height), ui.px2vp(cut.bottomRect.height));
-      })
-      .catch((): void => {
-        // 窗口获取失败时保持 0，由基础内边距兜底
-      });
+  aboutToDisappear(): void {
+    UiEnvService.getInstance().removeInsetsListener(this.insetsListener);
   }
 
   private loadVersion(): void {
@@ -62,6 +75,24 @@ export struct SettingsView {
       }
     } catch (error) {
       // 读取版本号失败时保留默认值
+    }
+  }
+
+  // 直接翻转展开状态，折叠高度动画由 SettingGroup 内部 onExpandedChanged 的 animateTo 驱动，
+  // 折叠高度动画由 SettingGroup 内部驱动。
+  private toggleGroup(which: number): void {
+    if (which === 0) {
+      this.expandAudio = !this.expandAudio;
+    } else if (which === 1) {
+      this.expandStreaming = !this.expandStreaming;
+    } else if (which === 2) {
+      this.expandDevice = !this.expandDevice;
+    } else if (which === 3) {
+      this.expandAppearance = !this.expandAppearance;
+    } else if (which === 4) {
+      this.expandMotion = !this.expandMotion;
+    } else {
+      this.expandSystem = !this.expandSystem;
     }
   }
 
@@ -91,30 +122,21 @@ export struct SettingsView {
   }
 
   private appearanceSummary(): string {
-    return `${this.themeLabel()} · 光感${this.matLevelLabel()}`;
+    return `${this.themeLabel()} · ${this.accentName()} · 光感${this.matLevelLabel()}`;
   }
 
-  // 说明: 官方 FAQ 口径——卡片不在 systemMaterial 生效范围（仅标题栏/底部 TabBar/弹窗类），
-  // 卡面玻璃感由背景模糊承载：柔和不模糊、标准薄模糊、浓郁厚模糊，半透明字面色叠在模糊之上。
-  private matCardBlur(): BlurStyle {
-    if (this.materialLevel === 0) {
-      return BlurStyle.NONE;
+  private accentName(): string {
+    const presets = ThemeService.presets();
+    for (let i = 0; i < presets.length; i++) {
+      if (presets[i].id === this.accentId) {
+        return presets[i].name;
+      }
     }
-    if (this.materialLevel === 2) {
-      return BlurStyle.COMPONENT_THICK;
-    }
-    return BlurStyle.COMPONENT_THIN;
+    return '极光蓝';
   }
 
-  // 说明: 卡面字面色随沉浸光感档位联动（柔和更实/浓郁更透），叠在背景模糊之上构成毛玻璃。
-  private matCardColor(): Resource {
-    if (this.materialLevel === 0) {
-      return $r('app.color.mat_card_soft');
-    }
-    if (this.materialLevel === 2) {
-      return $r('app.color.mat_card_rich');
-    }
-    return $r('app.color.mat_card');
+  private motionSummary(): string {
+    return `强度 ${Math.round(this.animIntensity * 100)}% · 速度 ${this.animSpeed.toFixed(2)}×`;
   }
 
   private refreshDevices(): void {
@@ -146,6 +168,10 @@ export struct SettingsView {
     return '跟随系统';
   }
 
+  private audioSummary(): string {
+    return '音源 · 参数 · 降噪 · 增益与 EQ';
+  }
+
   private streamingSummary(): string {
     return `常亮${this.keepScreenOn ? '开' : '关'} · 恢复${this.autoRecover ? '开' : '关'} · 降级${this.autoDowngrade ? '开' : '关'}`;
   }
@@ -164,6 +190,10 @@ export struct SettingsView {
     return this.selectedDeviceId === device.id ? `${base} · 当前使用` : base;
   }
 
+  private systemSummary(): string {
+    return `${this.probeText} · v${this.appVersion}`;
+  }
+
   private pickDevice(device: audio.AudioDeviceDescriptor): void {
     if (this.selectedDeviceId === device.id) {
       return;
@@ -174,8 +204,7 @@ export struct SettingsView {
     });
   }
 
-  // 说明: @Builder 参数仅传常量（模式值/文案），选中态在内部直接读取 this.themeMode，
-  // 保证主题切换后勾选标记与高亮行即时刷新。
+  // @Builder 直接读取 this 状态保证选中态刷新，参数只传常量。
 
   @Builder
   ThemeRow(mode: number, label: string, subLabel: string) {
@@ -193,7 +222,7 @@ export struct SettingsView {
       .alignItems(HorizontalAlign.Start)
       if (this.themeMode === mode) {
         Circle({ width: 20, height: 20 })
-          .fill($r('app.color.accent'))
+          .fill(this.accentColor())
       } else {
         Circle({ width: 20, height: 20 })
           .fill(Color.Transparent)
@@ -205,7 +234,7 @@ export struct SettingsView {
     .height(50)
     .padding({ left: 10, right: 10 })
     .borderRadius(10)
-    .backgroundColor(this.themeMode === mode ? $r('app.color.accent_10') : Color.Transparent)
+    .backgroundColor(this.themeMode === mode ? this.accentSoft(0.10) : Color.Transparent)
     .onClick(() => {
       this.pickTheme(mode);
     })
@@ -227,7 +256,7 @@ export struct SettingsView {
       .alignItems(HorizontalAlign.Start)
       if (this.materialLevel === level) {
         Circle({ width: 20, height: 20 })
-          .fill($r('app.color.accent'))
+          .fill(this.accentColor())
       } else {
         Circle({ width: 20, height: 20 })
           .fill(Color.Transparent)
@@ -239,164 +268,154 @@ export struct SettingsView {
     .height(50)
     .padding({ left: 10, right: 10 })
     .borderRadius(10)
-    .backgroundColor(this.materialLevel === level ? $r('app.color.accent_10') : Color.Transparent)
+    .backgroundColor(this.materialLevel === level ? this.accentSoft(0.10) : Color.Transparent)
     .onClick(() => {
       this.pickMaterialLevel(level);
     })
   }
 
   @Builder
-  AppearanceCard() {
-    Column() {
-      Row({ space: 8 }) {
-        Column({ space: 2 }) {
-          Text('外观')
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-          Text(this.appearanceSummary())
-            .fontSize(12)
-            .fontColor($r('app.color.text_hint'))
-            .maxLines(1)
+  AccentChip(preset: AccentPreset) {
+    Column({ space: 4 }) {
+      Stack() {
+        Circle({ width: 28, height: 28 })
+          .fill(preset.hex)
+        if (this.accentId === preset.id) {
+          Text('✓')
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Color.White)
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-        Text('›')
-          .fontSize(18)
-          .fontColor($r('app.color.text_hint'))
-          .width(40)
-          .height(40)
-          .textAlign(TextAlign.Center)
-          .rotate({ angle: this.expandAppearance ? 90 : 0 })
-          .animation({ curve: this.foldCurve })
       }
-      .width('100%')
-      .height(48)
-      .onClick(() => {
-        this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
-          this.expandAppearance = !this.expandAppearance;
-        });
-      })
-
-      if (this.expandAppearance) {
-        Column({ space: 4 }) {
-          this.ThemeRow(0, '跟随系统', '自动匹配系统深浅色')
-          this.ThemeRow(1, '浅色', '始终使用浅色主题')
-          this.ThemeRow(2, '深色', '始终使用深色主题')
-          Divider()
-            .color($r('app.color.divider'))
-            .margin({ top: 6, bottom: 6 })
-          this.MaterialRow(0, '柔和', '光感最轻，卡片底色更实')
-          this.MaterialRow(1, '标准', '默认沉浸光感强度')
-          this.MaterialRow(2, '浓郁', '光感最强，卡片更通透')
-        }
-        .width('100%')
-        .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
-      }
+      .width(28)
+      .height(28)
+      Text(preset.name)
+        .fontSize(10)
+        .fontColor(this.accentId === preset.id ? this.accentColor() : $r('app.color.text_hint'))
+        .maxLines(1)
     }
-    .width('100%')
-    .padding(12)
-    .borderRadius(15)
-    .backgroundBlurStyle(this.matCardBlur())
-    .backgroundColor(this.matCardColor())
-    .border({ width: 1, color: $r('app.color.mat_line') })
-    .systemMaterial(Mat.card)
+    .width(48)
+    .height(52)
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(10)
+    .backgroundColor(this.accentId === preset.id ? this.accentSoft(0.10) : Color.Transparent)
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
+    .onClick(() => {
+      ThemeService.getInstance().setAccentPreset(preset.id);
+    })
   }
 
   @Builder
-  StreamingCard() {
-    Column() {
-      Row({ space: 8 }) {
-        Column({ space: 2 }) {
-          Text('直播与后台')
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-          Text(this.streamingSummary())
-            .fontSize(12)
-            .fontColor($r('app.color.text_hint'))
-            .maxLines(1)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-        Text('›')
-          .fontSize(18)
-          .fontColor($r('app.color.text_hint'))
-          .width(40)
-          .height(40)
-          .textAlign(TextAlign.Center)
-          .rotate({ angle: this.expandStreaming ? 90 : 0 })
-          .animation({ curve: this.foldCurve })
+  AppearanceContent() {
+    Column({ space: 4 }) {
+      Text('主题色')
+        .fontSize(12)
+        .fontColor($r('app.color.text_hint'))
+        .width('100%')
+        .padding({ left: 10, top: 2 })
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(ThemeService.presets(), (preset: AccentPreset) => {
+          this.AccentChip(preset)
+        }, (preset: AccentPreset) => preset.id)
       }
       .width('100%')
-      .height(48)
-      .onClick(() => {
-        this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
-          this.expandStreaming = !this.expandStreaming;
-        });
-      })
-
-      if (this.expandStreaming) {
-        Column({ space: 4 }) {
-          Row() {
-            Text('屏幕常亮')
-              .fontSize(16)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_primary'))
-              .layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.keepScreenOn })
-              .selectedColor($r('app.color.accent'))
-              .onChange((isOn: boolean) => {
-                this.svc.setCfgKeepScreenOn(isOn);
-              })
-          }
-          .width('100%')
-          .height(50)
-          .padding({ left: 10, right: 10 })
-
-          Row() {
-            Text('来电自动恢复')
-              .fontSize(16)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_primary'))
-              .layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.autoRecover })
-              .selectedColor($r('app.color.accent'))
-              .onChange((isOn: boolean) => {
-                this.svc.setCfgAutoRecover(isOn);
-              })
-          }
-          .width('100%')
-          .height(50)
-          .padding({ left: 10, right: 10 })
-
-          Row() {
-            Text('弱网自动降级')
-              .fontSize(16)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.text_primary'))
-              .layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.autoDowngrade })
-              .selectedColor($r('app.color.accent'))
-              .onChange((isOn: boolean) => {
-                this.svc.setCfgAutoDowngrade(isOn);
-              })
-          }
-          .width('100%')
-          .height(50)
-          .padding({ left: 10, right: 10 })
-        }
+      .padding({ left: 6, right: 6, bottom: 4 })
+      Divider()
+        .color($r('app.color.divider'))
+        .margin({ top: 2, bottom: 2 })
+      Text('显示模式')
+        .fontSize(12)
+        .fontColor($r('app.color.text_hint'))
         .width('100%')
-        .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
-      }
+        .padding({ left: 10 })
+      this.ThemeRow(0, '跟随系统', '自动匹配系统深浅色')
+      this.ThemeRow(1, '浅色', '始终使用浅色主题')
+      this.ThemeRow(2, '深色', '始终使用深色主题')
+      Divider()
+        .color($r('app.color.divider'))
+        .margin({ top: 6, bottom: 6 })
+      Text('弹层与提示材质')
+        .fontSize(12)
+        .fontColor($r('app.color.text_hint'))
+        .width('100%')
+        .padding({ left: 10 })
+      Text('仅改变半模态弹层（端点编辑等）与 Toast 提示的沉浸光感厚度；普通卡片为实色，不受影响。')
+        .fontSize(11)
+        .fontColor($r('app.color.text_hint'))
+        .width('100%')
+        .padding({ left: 10, right: 10, bottom: 2 })
+      this.MaterialRow(0, '柔和', '弹层 / Toast 材质更薄')
+      this.MaterialRow(1, '标准', '默认沉浸光感强度')
+      this.MaterialRow(2, '浓郁', '弹层 / Toast 材质更厚')
     }
     .width('100%')
-    .padding(12)
-    .borderRadius(15)
-    .backgroundBlurStyle(this.matCardBlur())
-    .backgroundColor(this.matCardColor())
-    .border({ width: 1, color: $r('app.color.mat_line') })
-    .systemMaterial(Mat.card)
+  }
+
+  @Builder
+  StreamKeepRow() {
+    Row() {
+      Text('屏幕常亮')
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: this.keepScreenOn })
+        .selectedColor(this.accentColor())
+        .onChange((isOn: boolean) => {
+          this.svc.setCfgKeepScreenOn(isOn);
+        })
+    }
+    .width('100%')
+    .height(50)
+    .padding({ left: 10, right: 10 })
+  }
+
+  @Builder
+  StreamRecoverRow() {
+    Row() {
+      Text('来电自动恢复')
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: this.autoRecover })
+        .selectedColor(this.accentColor())
+        .onChange((isOn: boolean) => {
+          this.svc.setCfgAutoRecover(isOn);
+        })
+    }
+    .width('100%')
+    .height(50)
+    .padding({ left: 10, right: 10 })
+  }
+
+  @Builder
+  StreamDowngradeRow() {
+    Row() {
+      Text('弱网自动降级')
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+        .layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: this.autoDowngrade })
+        .selectedColor(this.accentColor())
+        .onChange((isOn: boolean) => {
+          this.svc.setCfgAutoDowngrade(isOn);
+        })
+    }
+    .width('100%')
+    .height(50)
+    .padding({ left: 10, right: 10 })
+  }
+
+  @Builder
+  StreamingContent() {
+    Column({ space: 4 }) {
+      this.StreamKeepRow()
+      this.StreamRecoverRow()
+      this.StreamDowngradeRow()
+    }
+    .width('100%')
   }
 
   @Builder
@@ -415,7 +434,7 @@ export struct SettingsView {
       .alignItems(HorizontalAlign.Start)
       if (this.selectedDeviceId === device.id) {
         Circle({ width: 20, height: 20 })
-          .fill($r('app.color.accent'))
+          .fill(this.accentColor())
       } else {
         Circle({ width: 20, height: 20 })
           .fill(Color.Transparent)
@@ -427,7 +446,7 @@ export struct SettingsView {
     .height(50)
     .padding({ left: 10, right: 10 })
     .borderRadius(10)
-    .backgroundColor(this.selectedDeviceId === device.id ? $r('app.color.accent_10') : Color.Transparent)
+    .backgroundColor(this.selectedDeviceId === device.id ? this.accentSoft(0.10) : Color.Transparent)
     .onClick(() => {
       this.pickDevice(device);
     })
@@ -448,236 +467,198 @@ export struct SettingsView {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
       Circle({ width: 20, height: 20 })
-        .fill($r('app.color.accent'))
+        .fill(this.accentColor())
     }
     .width('100%')
     .height(50)
     .padding({ left: 10, right: 10 })
     .borderRadius(10)
-    .backgroundColor($r('app.color.accent_10'))
+    .backgroundColor(this.accentSoft(0.10))
   }
 
   @Builder
-  DeviceCard() {
-    Column() {
-      Row({ space: 8 }) {
-        Column({ space: 2 }) {
-          Text('麦克风设备')
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-          Text(`当前 · ${this.selectedDeviceLabel()}`)
-            .fontSize(12)
-            .fontColor($r('app.color.text_hint'))
-            .maxLines(1)
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-        Text('›')
-          .fontSize(18)
-          .fontColor($r('app.color.text_hint'))
-          .width(40)
-          .height(40)
-          .textAlign(TextAlign.Center)
-          .rotate({ angle: this.expandDevice ? 90 : 0 })
-          .animation({ curve: this.foldCurve })
+  DeviceContent() {
+    Column({ space: 4 }) {
+      if (this.deviceList.length === 0) {
+        this.FallbackDeviceRow()
+      } else {
+        ForEach(this.deviceList, (device: audio.AudioDeviceDescriptor) => {
+          this.DeviceRow(device)
+        }, (device: audio.AudioDeviceDescriptor) => `${device.id}`)
       }
-      .width('100%')
-      .height(48)
-      .onClick(() => {
-        this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
-          this.expandDevice = !this.expandDevice;
-        });
-      })
-
-      if (this.expandDevice) {
-        Column({ space: 4 }) {
-          if (this.deviceList.length === 0) {
-            this.FallbackDeviceRow()
-          } else {
-            ForEach(this.deviceList, (device: audio.AudioDeviceDescriptor) => {
-              this.DeviceRow(device)
-            }, (device: audio.AudioDeviceDescriptor) => `${device.id}`)
-          }
-
-          Text('列表来自 AudioSessionManager · 选择后经 selectMediaInputDevice 生效')
-            .fontSize(12)
-            .fontColor($r('app.color.text_hint'))
-            .width('100%')
-            .margin({ top: 2 })
-        }
+      Text('列表来自 AudioSessionManager · 选择后经 selectMediaInputDevice 生效')
+        .fontSize(12)
+        .fontColor($r('app.color.text_hint'))
         .width('100%')
-        .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
-      }
+        .margin({ top: 2 })
     }
     .width('100%')
-    .padding(12)
-    .borderRadius(15)
-    .backgroundBlurStyle(this.matCardBlur())
-    .backgroundColor(this.matCardColor())
-    .border({ width: 1, color: $r('app.color.mat_line') })
-    .systemMaterial(Mat.card)
   }
 
   @Builder
-  DiagnosticsCard() {
-    Column() {
+  DiagnosticsAndAboutContent() {
+    Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Column({ space: 2 }) {
-          Text('诊断')
-            .fontSize(16)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.text_primary'))
-          Text(this.probeText)
-            .fontSize(12)
-            .fontColor($r('app.color.text_hint'))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
-        Text('›')
-          .fontSize(18)
-          .fontColor($r('app.color.text_hint'))
-          .width(40)
+        Text('重新探测')
+          .fontSize(13)
+          .fontColor(this.accentColor())
           .height(40)
-          .textAlign(TextAlign.Center)
-          .rotate({ angle: this.expandDiagnostics ? 90 : 0 })
-          .animation({ curve: this.foldCurve })
-      }
-      .width('100%')
-      .height(48)
-      .onClick(() => {
-        this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
-          this.expandDiagnostics = !this.expandDiagnostics;
-        });
-      })
-
-      if (this.expandDiagnostics) {
-        Column({ space: 8 }) {
-          Row({ space: 8 }) {
-            Text('重新探测')
-              .fontSize(13)
-              .fontColor($r('app.color.accent'))
-              .height(40)
-              .padding({ left: 14, right: 14 })
-              .borderRadius(20)
-              .backgroundColor($r('app.color.btn_unselected_bg'))
-              .opacity(this.probing ? 0.35 : 1)
-              .onClick(() => {
-                if (!this.probing) {
-                  this.svc.probeNow();
-                }
-              })
-          }
-          .width('100%')
-          .height(50)
-
-          Text(this.probeText)
-            .fontSize(12)
-            .fontColor(this.probing ? $r('app.color.text_warn') : $r('app.color.text_secondary'))
-            .width('100%')
-
-          Text('运行日志')
-            .fontSize(12)
-            .fontColor($r('app.color.text_secondary'))
-            .width('100%')
-            .margin({ top: 4 })
-
-          Scroll() {
-            Column() {
-              Text(this.logText.length > 0 ? this.logText : '暂无日志')
-                .fontSize(12)
-                .fontColor($r('app.color.text_primary'))
-                .fontFamily('monospace')
-                .textAlign(TextAlign.Start)
-                .width('100%')
+          .padding({ left: 14, right: 14 })
+          .borderRadius(20)
+          .backgroundColor($r('app.color.btn_unselected_bg'))
+          .opacity(this.probing ? 0.35 : 1)
+          .onClick(() => {
+            if (!this.probing) {
+              this.svc.probeNow();
             }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
-          }
-          .height(120)
-          .width('100%')
-          .backgroundColor($r('app.color.log_bg'))
-          .borderRadius(10)
-          .padding(8)
-          .scrollable(ScrollDirection.Vertical)
-          .nestedScroll({
-            scrollForward: NestedScrollMode.SELF_FIRST,
-            scrollBackward: NestedScrollMode.SELF_FIRST
           })
+        Text(this.probeText)
+          .fontSize(12)
+          .fontColor(this.probing ? $r('app.color.text_warn') : $r('app.color.text_secondary'))
+          .layoutWeight(1)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Text('运行日志')
+        .fontSize(12)
+        .fontColor($r('app.color.text_secondary'))
+        .width('100%')
+        .margin({ top: 4 })
+
+      Scroll() {
+        Column() {
+          Text(this.logText.length > 0 ? this.logText : '暂无日志')
+            .fontSize(12)
+            .fontColor($r('app.color.text_primary'))
+            .fontFamily('monospace')
+            .textAlign(TextAlign.Start)
+            .width('100%')
         }
         .width('100%')
-        .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
+        .alignItems(HorizontalAlign.Start)
       }
-    }
-    .width('100%')
-    .padding(12)
-    .borderRadius(15)
-    .backgroundBlurStyle(this.matCardBlur())
-    .backgroundColor(this.matCardColor())
-    .border({ width: 1, color: $r('app.color.mat_line') })
-    .systemMaterial(Mat.card)
-  }
+      .height(120)
+      .width('100%')
+      .backgroundColor($r('app.color.log_bg'))
+      .borderRadius(10)
+      .padding(8)
+      .scrollable(ScrollDirection.Vertical)
+      .nestedScroll({
+        scrollForward: NestedScrollMode.SELF_FIRST,
+        scrollBackward: NestedScrollMode.SELF_FIRST
+      })
 
-  @Builder
-  AboutCard() {
-    Column() {
+      Divider()
+        .color($r('app.color.divider'))
+        .margin({ top: 4, bottom: 4 })
+
       Row({ space: 8 }) {
         Column({ space: 2 }) {
-          Text('关于')
-            .fontSize(16)
+          Text(`VoxBridge v${this.appVersion}`)
+            .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary'))
-          Text(`VoxBridge v${this.appVersion}`)
+          Text('手机 → PC 网络麦克风 · PCM over TCP · DeepFilterNet3 端侧降噪')
             .fontSize(12)
             .fontColor($r('app.color.text_hint'))
-            .maxLines(1)
+            .maxLines(2)
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
-        Text('›')
-          .fontSize(18)
-          .fontColor($r('app.color.text_hint'))
-          .width(40)
-          .height(40)
-          .textAlign(TextAlign.Center)
-          .rotate({ angle: this.expandAbout ? 90 : 0 })
-          .animation({ curve: this.foldCurve })
       }
       .width('100%')
-      .height(48)
-      .onClick(() => {
-        this.getUIContext().animateTo({ duration: 300, curve: Curve.Friction }, (): void => {
-          this.expandAbout = !this.expandAbout;
-        });
-      })
-
-      if (this.expandAbout) {
-        Text('手机 → PC 网络麦克风 · PCM over TCP · DeepFilterNet3 端侧降噪')
-          .fontSize(12)
-          .fontColor($r('app.color.text_hint'))
-          .width('100%')
-          .transition(TransitionEffect.OPACITY.animation({ curve: this.foldCurve }))
-      }
+      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
     }
     .width('100%')
-    .padding(12)
-    .borderRadius(15)
-    .backgroundBlurStyle(this.matCardBlur())
-    .backgroundColor(this.matCardColor())
-    .border({ width: 1, color: $r('app.color.mat_line') })
-    .systemMaterial(Mat.card)
+  }
+
+  @Builder
+  AudioContent() {
+    Column() {
+      ConfigSections({ showEq: true, segmentMode: false, forceDark: false, animRev: this.animRevision })
+    }
+    .width('100%')
+    .padding({ left: 2, right: 2, bottom: 2 })
   }
 
   build() {
     Scroll() {
       Column({ space: 12 }) {
-        this.AppearanceCard()
-        this.StreamingCard()
-        this.DeviceCard()
-        this.DiagnosticsCard()
-        this.AboutCard()
+        // 默认只展开「音频」；其余组折叠，降低首屏认知负担。
+        SettingGroup({
+          title: '音频',
+          summary: this.audioSummary(),
+          expanded: this.expandAudio,
+          animRev: this.animRevision,
+          onToggle: (): void => {
+            this.toggleGroup(0);
+          }
+        }) {
+          this.AudioContent()
+        }
+
+        SettingGroup({
+          title: '串流与后台',
+          summary: this.streamingSummary(),
+          expanded: this.expandStreaming,
+          animRev: this.animRevision,
+          onToggle: (): void => {
+            this.toggleGroup(1);
+          }
+        }) {
+          this.StreamingContent()
+        }
+
+        SettingGroup({
+          title: '设备',
+          summary: `当前 · ${this.selectedDeviceLabel()}`,
+          expanded: this.expandDevice,
+          animRev: this.animRevision,
+          onToggle: (): void => {
+            this.toggleGroup(2);
+          }
+        }) {
+          this.DeviceContent()
+        }
+
+        SettingGroup({
+          title: '外观',
+          summary: this.appearanceSummary(),
+          expanded: this.expandAppearance,
+          animRev: this.animRevision,
+          onToggle: (): void => {
+            this.toggleGroup(3);
+          }
+        }) {
+          this.AppearanceContent()
+        }
+
+        SettingGroup({
+          title: '动效',
+          summary: this.motionSummary(),
+          expanded: this.expandMotion,
+          animRev: this.animRevision,
+          onToggle: (): void => {
+            this.toggleGroup(4);
+          }
+        }) {
+          MotionTuner()
+        }
+
+        SettingGroup({
+          title: '系统',
+          summary: this.systemSummary(),
+          expanded: this.expandSystem,
+          animRev: this.animRevision,
+          onToggle: (): void => {
+            this.toggleGroup(5);
+          }
+        }) {
+          this.DiagnosticsAndAboutContent()
+        }
       }
       .width('100%')
       .constraintSize({ maxWidth: 500 })

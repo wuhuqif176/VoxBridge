@@ -1,23 +1,34 @@
-import { window, mediaquery } from '@kit.ArkUI';
+import { mediaquery } from '@kit.ArkUI';
 import { StreamService, StartResult } from '../services/StreamService';
-import { UiEnvService } from '../services/UiEnvService';
+import { UiEnvService, InsetsListener, WindowInsets } from '../services/UiEnvService';
 import { MicLogger } from 'common';
-import { ConfigSections } from '../component/ConfigSections';
 import { Mat } from '../component/Materials';
+import { Motion } from '../component/Motion';
 import { VizPanel } from '../component/VizPanel';
 import { VizView } from './VizPage';
-const LIVE_CONTENT_FADE_MS = 220;
+// 入场错落仅保留延迟，曲线统一使用 Motion.enter 弹簧。
 
 const LIVE_CONTENT_FADE_DELAY_MS = 130;
 
-// 说明: 入场 stagger 步进——状态区/控制区在上栏之后依次延迟浮现，形成错落节奏。
+// 入场 stagger 步进，状态区/控制区在上栏之后依次延迟浮现，形成错落节奏。
 const LIVE_STAGGER_STEP_MS = 60;
 
-// 说明: 播放器式固定深色组件，由 Connect 以 bindContentCover 全屏承载（F1 一镜到底）。
+// 全屏深色串流页，由 Connect 通过 bindContentCover 承载，VizCard 为一镜到底锚点。
 // 白字与 60% 白为固定色值，不随主题切换；状态行在 @Builder 内直接读取 this 状态，保证 500ms 状态刷新即时生效。
 // VizCard 为 geometryTransition('liveCard') 的 anchor 端，与 Connect 的 mini 条（follow 端）成对实现一镜到底。
 @Component
 export struct LiveView {
+  @StorageProp('themeAccent') accentHex: string = '#007AFF';
+  @StorageProp('themeAccentRgb') accentRgb: string = '0,122,255';
+
+  private accentColor(): string {
+    return this.accentHex;
+  }
+
+  private accentSoft(alpha: number): string {
+    return `rgba(${this.accentRgb},${alpha})`;
+  }
+
   @StorageLink('pcIp') hostIp: string = '';
   @StorageLink('pcPort') hostPort: string = '9000';
   @StorageLink('vizMuted') muted: boolean = false;
@@ -30,23 +41,40 @@ export struct LiveView {
   @StorageProp('netQuality') netQuality: string = 'good';
   @StorageProp('rateDowngraded') rateDowngraded: boolean = false;
   @StorageProp('statElapsedSec') elapsedSec: number = 0;
+  @StorageProp('statLossPct') lossPct: number = 0;
+  @StorageProp('statQueueLen') queueLen: number = 0;
+  // 直播配置 sheet 改只读摘要，读取当前音频配置快照，完整编辑统一在设置页「音频」组。
+  @StorageProp('cfgSource') sourceChoice: number = 0;
+  @StorageProp('cfgRate') rateChoice: number = 0;
+  @StorageProp('cfgBits') bitsChoice: number = 0;
+  @StorageProp('cfgChannels') channelChoice: number = 0;
+  @StorageProp('cfgNr') nrChoice: number = 0;
+  @StorageProp('cfgProNr') proNrMode: boolean = false;
+  @StorageProp('cfgDfStrength') dfStrength: number = 0;
+  @StorageProp('cfgNoisy') noisyEnvPreset: boolean = false;
+  @StorageProp('cfgGainDb') gainDb: number = 0;
+  @StorageProp('cfgLimiterOn') limiterOn: boolean = true;
+  @StorageProp('cfgEqBypass') eqBypass: boolean = true;
+  @StorageProp('cfgEqPreset') eqPreset: string = 'flat';
   @State configOpen: boolean = false;
   @State vizOpen: boolean = false;
-  @State liveDotScale: number = 1;
-  @State liveDotRingOpacity: number = 0.55;
   @State topPad: number = 0;
   @State leftPad: number = 0;
   @State rightPad: number = 0;
   @State landCardH: number = 260;
   @State isLandscape: boolean = false;
   onExit: () => void = (): void => {};
+  onOpenSettings: () => void = (): void => {};
   private actionLock: boolean = false;
   private orientationQuery: mediaquery.MediaQueryListener | null = null;
-  private topPadWin: window.Window | null = null;
+  private insetsListener: InsetsListener = (insets: WindowInsets): void => {
+    this.applyInsets(insets);
+  };
   private svc: StreamService = StreamService.getInstance();
 
   aboutToAppear(): void {
     MicLogger.info('LiveView appear');
+    this.svc.setLiveVisible(true);
     UiEnvService.getInstance().setSystemBarLightContent(true);
     this.queryTopPad();
     this.orientationQuery = this.getUIContext().getMediaQuery().matchMediaSync('(orientation: landscape)');
@@ -56,56 +84,35 @@ export struct LiveView {
     });
   }
 
-  // 说明: 状态栏保持全局沉浸隐藏（不显示时间），顶部以 TYPE_SYSTEM/TYPE_CUTOUT 挖孔避让高度补偿内边距；
-  // setWindowSystemBarEnable 与避让区更新存在时序差，注册 avoidAreaChange 监听保证 topPad 最终一致。
+  // 状态栏保持全局沉浸隐藏（不显示时间），顶部以 TYPE_SYSTEM/TYPE_CUTOUT 挖孔避让高度补偿内边距；
+  // 避让区度量与 avoidAreaChange 订阅统一由 UiEnvService 提供（全局一份窗口监听）。
   private queryTopPad(): void {
-    const ui = this.getUIContext();
-    const hostCtx = ui.getHostContext();
-    if (hostCtx === undefined) {
-      return;
-    }
-    window.getLastWindow(hostCtx)
-      .then((win: window.Window) => {
-        this.applyTopPad(win);
-        if (this.topPadWin === null) {
-          this.topPadWin = win;
-          win.on('avoidAreaChange', (): void => {
-            this.applyTopPad(win);
-          });
-        }
-      })
-      .catch((): void => {
-        // 窗口获取失败时保持 0，由基础内边距兜底
-      });
+    const env = UiEnvService.getInstance();
+    env.getInsets(this.getUIContext()).then((insets: WindowInsets): void => {
+      this.applyInsets(insets);
+    });
+    env.addInsetsListener(this.insetsListener);
   }
 
-  private applyTopPad(win: window.Window): void {
-    const ui = this.getUIContext();
-    const sys = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-    const cut = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
-    this.topPad = Math.max(ui.px2vp(sys.topRect.height), ui.px2vp(cut.topRect.height));
-    // 说明: 横屏下左右避让（曲面屏边缘/侧边状态栏）由 leftPad/rightPad 补偿，配合 expandSafeArea 保证内容不贴死屏幕边缘。
-    const lp = Math.max(ui.px2vp(sys.leftRect.width), ui.px2vp(cut.leftRect.width));
-    const rp = Math.max(ui.px2vp(sys.rightRect.width), ui.px2vp(cut.rightRect.width));
-    if (lp !== this.leftPad) {
-      this.leftPad = lp;
+  private applyInsets(insets: WindowInsets): void {
+    this.topPad = insets.top;
+    // 横屏下左右避让（曲面屏边缘/侧边状态栏）由 leftPad/rightPad 补偿，配合 expandSafeArea 保证内容不贴死屏幕边缘。
+    if (insets.left !== this.leftPad) {
+      this.leftPad = insets.left;
     }
-    if (rp !== this.rightPad) {
-      this.rightPad = rp;
+    if (insets.right !== this.rightPad) {
+      this.rightPad = insets.right;
     }
   }
 
   aboutToDisappear(): void {
-    const win = this.topPadWin;
-    if (win !== null) {
-      win.off('avoidAreaChange');
-      this.topPadWin = null;
-    }
+    this.svc.setLiveVisible(false);
+    UiEnvService.getInstance().removeInsetsListener(this.insetsListener);
     if (this.orientationQuery !== null) {
       this.orientationQuery.off('change');
       this.orientationQuery = null;
     }
-    // 说明: 无窗口级操作——状态栏在直播全程保持全局沉浸隐藏，
+    // 无窗口级操作，状态栏在直播全程保持全局沉浸隐藏，
     // 宿主 bindContentCover onDisappear 仅恢复字色（纯 setWindowSystemBarProperties，无布局影响）。
   }
 
@@ -113,7 +120,7 @@ export struct LiveView {
     return `${this.hostIp}:${this.hostPort}`;
   }
 
-  // 说明: 直播时长 mm:ss（数据源 statElapsedSec，publishStats 500ms 周期刷新）。
+  // 直播时长 mm:ss（数据源 statElapsedSec，publishStats 500ms 周期刷新）。
   private elapsedText(): string {
     const total = Math.max(0, Math.floor(this.elapsedSec));
     const mm = Math.floor(total / 60);
@@ -143,11 +150,13 @@ export struct LiveView {
     return '#FF6A6A';
   }
 
+  // 串流质量口径以丢包率为主（≥5% 弱、≥1% 中、其余优），徽章同时展示当前丢包率与网络评级。
   private qualityChipText(): string {
+    const loss = `丢包 ${this.lossPct.toFixed(1)}%`;
     if (this.netQuality === 'weak' && this.rateDowngraded) {
-      return `网络 弱 · 已降级 16kHz`;
+      return `网络 弱 · ${loss} · 16kHz`;
     }
-    return `网络 ${this.qualityLabel()}`;
+    return `网络 ${this.qualityLabel()} · ${loss}`;
   }
 
   private qualityChipBg(): string {
@@ -160,16 +169,15 @@ export struct LiveView {
     return 'rgba(255,106,106,0.1)';
   }
 
-  // 说明: VizPage 全屏视图以 Stack overlay 承载（弃嵌套 bindContentCover——
-  // cover 内再挂 bindContentCover 真机无法打开，与根 Stack 链宿主失败同源），OPACITY 过渡等价 modalTransition ALPHA。
+  // VizPage 以 Stack overlay 承载，避免嵌套 bindContentCover 的兼容问题。
   private openViz(): void {
-    this.getUIContext().animateTo({ duration: 250, curve: Curve.EaseOut }, (): void => {
+    this.getUIContext().animateTo({ curve: Motion.enter }, (): void => {
       this.vizOpen = true;
     });
   }
 
   private closeViz(): void {
-    this.getUIContext().animateTo({ duration: 250, curve: Curve.EaseIn }, (): void => {
+    this.getUIContext().animateTo({ curve: Motion.enter }, (): void => {
       this.vizOpen = false;
     });
   }
@@ -215,35 +223,54 @@ export struct LiveView {
   @Builder
   TopBar() {
     Row() {
-      Column() {
+      Stack() {
         SymbolGlyph($r('sys.symbol.chevron_down'))
-          .fontSize(26)
-          .fontColor(['#99FFFFFF'])
+          .fontSize(22)
+          .fontColor(['#F2F2F7'])
       }
-      .width(48)
-      .height(48)
-      .justifyContent(FlexAlign.Center)
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor('rgba(255,255,255,0.08)')
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
         this.onExit();
       })
-      Text('直播')
-        .fontSize(20)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(Color.White)
-        .margin({ left: 4 })
-      Blank()
-      Text(this.hostText())
-        .fontSize(12)
-        .fontColor('#99FFFFFF')
-        .maxLines(1)
-        .constraintSize({ maxWidth: 150 })
+
+      Column({ space: 1 }) {
+        Text('串流')
+          .fontSize(18)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#F2F2F7')
+        Text(this.hostText())
+          .fontSize(11)
+          .fontColor('#8E8E98')
+          .maxLines(1)
+          .constraintSize({ maxWidth: this.isLandscape ? 110 : 180 })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .margin({ left: 10 })
+      .layoutWeight(1)
+
+      Row({ space: 5 }) {
+        Circle({ width: 6, height: 6 })
+          .fill(this.streaming ? '#34C759' : '#8E8E98')
+        Text(this.streaming ? '串流中' : '未连接')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.streaming ? '#34C759' : '#9A9AA6')
+      }
+      .height(28)
+      .padding({ left: 10, right: 12 })
+      .borderRadius(14)
+      .backgroundColor(this.streaming ? 'rgba(52,199,89,0.14)' : 'rgba(255,255,255,0.06)')
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .height(56)
-    .margin({ top: this.topPad })
-    .padding({ left: 8, right: 16 })
-    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 12 }))
-      .animation({ duration: LIVE_CONTENT_FADE_MS, delay: LIVE_CONTENT_FADE_DELAY_MS }))
+    .padding({ left: 12, right: 16, top: this.topPad + 4, bottom: 6 })
+    .alignItems(VerticalAlign.Center)
+    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 10 }))
+      .animation({ curve: Motion.enter, delay: LIVE_CONTENT_FADE_DELAY_MS }))
   }
 
   @Builder
@@ -273,83 +300,86 @@ export struct LiveView {
     }
   }
 
+  // 外层 Stack 为 Connect 页 MiniLiveBar 的一镜到底 anchor 端（liveCard）；
+  // 内层频谱面板为 Viz 全屏页的一镜到底另一端（vizGeo），打开 VizPage 时本节点卸载，
+  // 与 VizView 根节点互斥出现完成共享元素展开；关闭时反向回归。
   @Builder
   VizCard() {
     Stack({ alignContent: Alignment.TopEnd }) {
-      VizPanel({ viz: this.svc.getVizManager(), canvasHeight: this.isLandscape ? this.landCardH : 348, forceDark: true })
-      Column({ space: 10 }) {
+      if (!this.vizOpen) {
         Column() {
+          VizPanel({
+            viz: this.svc.getVizManager(),
+            canvasHeight: this.isLandscape ? this.landCardH : 300,
+            forceDark: true
+          })
+        }
+        .width('100%')
+        .geometryTransition('vizGeo')
+      }
+      Row({ space: 8 }) {
+        Text('CLIP')
+          .fontSize(9)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FF6A6A')
+          .letterSpacing(1)
+          .height(22)
+          .padding({ left: 9, right: 9 })
+          .borderRadius(11)
+          .border({ width: 1, color: 'rgba(255,106,106,0.4)' })
+          .backgroundColor('rgba(255,106,106,0.14)')
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.onClipTap();
+          })
+        Stack() {
           SymbolGlyph($r('sys.symbol.arrow_up_left_and_arrow_down_right'))
-            .fontSize(22)
-            .fontWeight(FontWeight.Lighter)
+            .fontSize(18)
             .fontColor([Color.White])
         }
-        .width(44)
-        .height(44)
-        .borderRadius(22)
-        .backgroundBlurStyle(BlurStyle.COMPONENT_THIN)
-        .justifyContent(FlexAlign.Center)
-        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.8 })
+        .width(36)
+        .height(36)
+        .borderRadius(18)
+        .clip(true)
+        .backgroundColor('rgba(255,255,255,0.12)')
+        .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.88 })
         .onClick(() => {
           this.openViz();
         })
       }
-      .margin(12)
-      Text('CLIP')
-        .fontSize(8)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#FF6A6A')
-        .letterSpacing(1)
-        .height(16)
-        .padding({ left: 8, right: 8 })
-        .borderRadius(8)
-        .border({ width: 1, color: 'rgba(255,106,106,0.4)' })
-        .backgroundColor('rgba(255,106,106,0.15)')
-        .margin({ top: 14, right: 66 })
-        .onClick(() => {
-          this.onClipTap();
-        })
+      .padding({ top: 10, right: 10 })
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .borderRadius(15)
-    .border({ width: 1, color: 'rgba(255,255,255,0.09)' })
-    .systemMaterial(Mat.viz)
+    .borderRadius(20)
+    .border({ width: 1, color: 'rgba(255,255,255,0.08)' })
+    .backgroundColor('#141419')
     .clip(true)
+    .geometryTransition('liveCard')
     .transition(TransitionEffect.opacity(0.99))
     .id('liveVizCard')
   }
 
-  // 说明: LIVE 呼吸灯（流式中扩散涟漪+实心点），竖屏状态区与横屏右栏共用同一动画状态。
+  // LIVE 指示点改为静态双层圆点，原 iterations:-1 呼吸动画会以 60fps 永久占用渲染线程，
+  // 是空闲/长时间直播发热的固定开销来源，去除后由 Canvas 自身的低帧率更新承担动态表现。
   @Builder
   LiveDot() {
     Stack() {
-      Circle({ width: 8, height: 8 })
-        .fill('rgba(52,199,89,0.55)')
-        .scale({ x: this.liveDotScale, y: this.liveDotScale })
-        .opacity(this.streaming ? this.liveDotRingOpacity : 0)
+      Circle({ width: 12, height: 12 })
+        .fill('rgba(52,199,89,0.28)')
+        .opacity(this.streaming ? 1 : 0)
       Circle({ width: 8, height: 8 })
         .fill(this.streaming ? $r('app.color.live_green') : '#66FFFFFF')
     }
-    .width(8)
-    .height(8)
-    .onAppear(() => {
-      this.getUIContext().animateTo({
-        duration: 1600,
-        curve: Curve.EaseOut,
-        iterations: -1,
-        playMode: PlayMode.Normal
-      }, (): void => {
-        this.liveDotScale = 2.75;
-        this.liveDotRingOpacity = 0;
-      });
-    })
+    .width(12)
+    .height(12)
   }
 
   @Builder
   LiveLabel() {
     Row({ space: 6 }) {
       this.LiveDot()
-      Text(this.streaming ? 'LIVE' : '未连接')
+      Text(this.streaming ? '串流中' : '未连接')
         .fontSize(12)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.streaming ? $r('app.color.live_green') : '#99FFFFFF')
@@ -358,44 +388,104 @@ export struct LiveView {
   }
 
   @Builder
-  StatusBlock() {
-    Column({ space: 6 }) {
-      this.LiveLabel()
+  StatusPanel() {
+    Column({ space: 12 }) {
+      Row({ space: 10 }) {
+        Column({ space: 4 }) {
+          this.LiveLabel()
+          Text(this.elapsedText())
+            .fontSize(32)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#F5F5F7')
+            .maxLines(1)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
 
-      Text(this.statRecord)
-        .fontSize(16)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Color.White)
-        .maxLines(1)
-
-      Text(this.statConn)
-        .fontSize(12)
-        .fontColor('#99FFFFFF')
-        .maxLines(1)
-
-      Text(`${this.statBytes} · ${this.statQueue}`)
-        .fontSize(12)
-        .fontColor('#66FFFFFF')
-        .maxLines(1)
-
-      Row({ space: 5 }) {
-        Circle({ width: 6, height: 6 })
-          .fill(this.qualityColor())
         Text(this.qualityChipText())
-          .fontSize(10)
+          .fontSize(11)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.qualityColor())
+          .height(28)
+          .padding({ left: 10, right: 10 })
+          .borderRadius(14)
+          .backgroundColor(this.qualityChipBg())
+          .textAlign(TextAlign.Center)
+          .maxLines(1)
       }
-      .height(20)
-      .padding({ left: 10, right: 10 })
-      .borderRadius(10)
-      .backgroundColor(this.qualityChipBg())
-      .margin({ top: 2 })
+      .width('100%')
+      .alignItems(VerticalAlign.Bottom)
+
+      Text(this.statRecord)
+        .fontSize(12)
+        .fontColor('#A8A8B2')
+        .maxLines(1)
+        .width('100%')
+
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('已发送')
+            .fontSize(10)
+            .fontColor('#6E6E78')
+          Text(this.statBytes)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#E6E6EA')
+            .maxLines(1)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .padding(10)
+        .borderRadius(12)
+        .backgroundColor('rgba(255,255,255,0.05)')
+
+        Column({ space: 2 }) {
+          Text('丢包率')
+            .fontSize(10)
+            .fontColor('#6E6E78')
+          Text(`${this.lossPct.toFixed(1)}%`)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.qualityColor())
+            .maxLines(1)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .padding(10)
+        .borderRadius(12)
+        .backgroundColor('rgba(255,255,255,0.05)')
+
+        Column({ space: 2 }) {
+          Text('发送队列')
+            .fontSize(10)
+            .fontColor('#6E6E78')
+          Text(`${this.queueLen} 块`)
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#E6E6EA')
+            .maxLines(1)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .padding(10)
+        .borderRadius(12)
+        .backgroundColor('rgba(255,255,255,0.05)')
+      }
+      .width('100%')
+
+      Text(this.statConn)
+        .fontSize(11)
+        .fontColor('#6E6E78')
+        .maxLines(1)
+        .width('100%')
     }
     .width('100%')
-    .alignItems(HorizontalAlign.Center)
+    .padding(14)
+    .borderRadius(18)
+    .backgroundColor('rgba(255,255,255,0.045)')
+    .border({ width: 1, color: 'rgba(255,255,255,0.07)' })
     .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 12 }))
-      .animation({ duration: LIVE_CONTENT_FADE_MS, delay: LIVE_CONTENT_FADE_DELAY_MS + LIVE_STAGGER_STEP_MS }))
+      .animation({ curve: Motion.enter, delay: LIVE_CONTENT_FADE_DELAY_MS + LIVE_STAGGER_STEP_MS }))
   }
 
   @Builder
@@ -404,18 +494,20 @@ export struct LiveView {
       Column() {
         Row({ space: 5 }) {
           Circle({ width: 4.5, height: 4.5 })
-            .fill(Color.White)
+            .fill('#F2F2F7')
           Circle({ width: 4.5, height: 4.5 })
-            .fill(Color.White)
+            .fill('#F2F2F7')
           Circle({ width: 4.5, height: 4.5 })
-            .fill(Color.White)
+            .fill('#F2F2F7')
         }
         .justifyContent(FlexAlign.Center)
       }
       .width(48)
       .height(48)
+      .borderRadius(24)
+      .backgroundColor('rgba(255,255,255,0.08)')
       .justifyContent(FlexAlign.Center)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.8 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
       .onClick(() => {
         this.configOpen = true;
       })
@@ -425,48 +517,252 @@ export struct LiveView {
           .fontSize(26)
           .fontColor([Color.White])
       }
-      .width(64)
-      .height(64)
-      .borderRadius(32)
-      .backgroundColor($r('app.color.danger'))
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+      .width(62)
+      .height(62)
+      .borderRadius(31)
+      .backgroundColor('#FF5D5D')
+      .shadow({ radius: 18, color: 'rgba(255,93,93,0.35)', offsetY: 6 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
       .onClick(() => {
         this.doDisconnect();
       })
 
       Column() {
         SymbolGlyph(this.muted ? $r('sys.symbol.speaker_slash') : $r('sys.symbol.speaker'))
-          .fontSize(26)
-          .fontColor([this.muted ? $r('app.color.danger') : Color.White])
+          .fontSize(24)
+          .fontColor([this.muted ? '#FF6A6A' : '#F2F2F7'])
       }
       .width(48)
       .height(48)
+      .borderRadius(24)
+      .backgroundColor(this.muted ? 'rgba(255,106,106,0.16)' : 'rgba(255,255,255,0.08)')
       .justifyContent(FlexAlign.Center)
-      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.8 })
+      .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
       .onClick(() => {
         this.toggleMute();
       })
     }
-    .width(this.isLandscape ? '100%' : '76%')
-    .margin({ bottom: this.isLandscape ? 28 : 46 })
+    .width('100%')
+    .padding({ left: 28, right: 28 })
+    .margin({ bottom: this.isLandscape ? 10 : 22 })
     .justifyContent(FlexAlign.SpaceBetween)
+    .alignItems(VerticalAlign.Center)
     .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 14 }))
-      .animation({ duration: LIVE_CONTENT_FADE_MS, delay: LIVE_CONTENT_FADE_DELAY_MS + LIVE_STAGGER_STEP_MS * 2 }))
+      .animation({ curve: Motion.enter, delay: LIVE_CONTENT_FADE_DELAY_MS + LIVE_STAGGER_STEP_MS * 2 }))
   }
 
+  private sheetSourceText(): string {
+    if (this.sourceChoice === 1) {
+      return '原始 MIC';
+    }
+    if (this.sourceChoice === 2) {
+      return '语音识别';
+    }
+    if (this.sourceChoice === 3) {
+      return '语音消息（可降噪）';
+    }
+    return '通话增强';
+  }
+
+  private sheetParamText(): string {
+    const rate = this.rateChoice === 1 ? '48kHz' : '16kHz';
+    let bits = '16bit';
+    if (this.bitsChoice === 1) {
+      bits = '24bit';
+    } else if (this.bitsChoice === 2) {
+      bits = '32bit';
+    }
+    const ch = this.channelChoice === 1 ? '立体声' : '单声道';
+    return `${rate} · ${bits} · ${ch}`;
+  }
+
+  private sheetNrText(): string {
+    if (this.noisyEnvPreset) {
+      return '嘈杂环境模式（DF3 极致 + 人声降噪）';
+    }
+    if (this.proNrMode) {
+      let tier = '标准';
+      if (this.dfStrength === 1) {
+        tier = '增强';
+      } else if (this.dfStrength === 2) {
+        tier = '极致';
+      }
+      return `DeepFilterNet3 神经网络降噪 · ${tier}`;
+    }
+    if (this.nrChoice === 1) {
+      return '标准降噪';
+    }
+    if (this.nrChoice === 2) {
+      return '人声降噪';
+    }
+    if (this.nrChoice === 3) {
+      return '高保真降噪';
+    }
+    return '设备默认';
+  }
+
+  private sheetGainText(): string {
+    const sign = this.gainDb > 0 ? '+' : '';
+    return `${sign}${this.gainDb.toFixed(1)} dB · LIMIT ${this.limiterOn ? '开' : '关'}`;
+  }
+
+  private sheetEqText(): string {
+    if (this.eqBypass) {
+      return '已旁通';
+    }
+    if (this.eqPreset === 'voice') {
+      return '已启用 · 预设 人声增强';
+    }
+    if (this.eqPreset === 'lowcut') {
+      return '已启用 · 预设 低切防喷';
+    }
+    if (this.eqPreset === 'bright') {
+      return '已启用 · 预设 明亮';
+    }
+    if (this.eqPreset === 'flat') {
+      return '已启用 · 预设 平直';
+    }
+    return '已启用 · 自定义';
+  }
+
+  private openSettings(): void {
+    MicLogger.info('live sheet: open settings');
+    this.configOpen = false;
+    this.onOpenSettings();
+  }
+
+  // 直播中配置改为只读摘要（五要素），完整编辑入口统一收敛到设置页「音频」组，
+  // 避免直播页与设置页两套编辑面板并存、层级重复。
   @Builder
   ConfigSheet() {
     Column() {
-      Text('音频配置')
-        .fontSize(20)
-        .fontWeight(FontWeight.Bold)
-        .fontColor('#F0F0F2')
-        .width('100%')
-        .height(56)
-        .padding({ left: 20, right: 20 })
+      Column({ space: 2 }) {
+        Text('串流配置')
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#F0F0F2')
+        Text('串流中只读 · 完整编辑请前往设置')
+          .fontSize(12)
+          .fontColor('#8E8E96')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding({ left: 20, right: 20, top: 16, bottom: 10 })
+
       Scroll() {
-        Column() {
-          ConfigSections({ forceDark: true })
+        Column({ space: 10 }) {
+          Row() {
+            Text('音源')
+              .fontSize(13)
+              .fontColor('#8E8E96')
+            Blank()
+            Text(this.sheetSourceText())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#F0F0F2')
+              .maxLines(1)
+          }
+          .width('100%')
+          .height(46)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(12)
+          .backgroundColor('#14FFFFFF')
+
+          Row() {
+            Text('音频参数')
+              .fontSize(13)
+              .fontColor('#8E8E96')
+            Blank()
+            Text(this.sheetParamText())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#F0F0F2')
+              .maxLines(1)
+          }
+          .width('100%')
+          .height(46)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(12)
+          .backgroundColor('#14FFFFFF')
+
+          Row() {
+            Text('降噪')
+              .fontSize(13)
+              .fontColor('#8E8E96')
+            Blank()
+            Text(this.sheetNrText())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#F0F0F2')
+              .maxLines(1)
+              .constraintSize({ maxWidth: 210 })
+          }
+          .width('100%')
+          .height(46)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(12)
+          .backgroundColor('#14FFFFFF')
+
+          Row() {
+            Text('输入增益')
+              .fontSize(13)
+              .fontColor('#8E8E96')
+            Blank()
+            Text(this.sheetGainText())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#F0F0F2')
+              .maxLines(1)
+          }
+          .width('100%')
+          .height(46)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(12)
+          .backgroundColor('#14FFFFFF')
+
+          Row() {
+            Text('参数均衡器')
+              .fontSize(13)
+              .fontColor('#8E8E96')
+            Blank()
+            Text(this.sheetEqText())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#F0F0F2')
+              .maxLines(1)
+              .constraintSize({ maxWidth: 210 })
+          }
+          .width('100%')
+          .height(46)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(12)
+          .backgroundColor('#14FFFFFF')
+
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.gearshape'))
+              .fontSize(16)
+              .fontColor([Color.White])
+            Text('前往设置修改')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+          }
+          .width('100%')
+          .height(48)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(14)
+          .backgroundColor(this.accentColor())
+          .margin({ top: 6 })
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
+          .onClick(() => {
+            this.openSettings();
+          })
+
+          Text('串流中修改音源 / 参数会触发采集短暂重启，其余参数实时生效。')
+            .fontSize(12)
+            .fontColor('#8E8E96')
+            .width('100%')
+            .margin({ top: 2 })
         }
         .width('100%')
         .padding({ left: 20, right: 20, bottom: 32 })
@@ -487,22 +783,19 @@ export struct LiveView {
     VizView({ onExit: (): void => {
       this.closeViz();
     } })
-    .transition(TransitionEffect.OPACITY)
   }
 
-  // 说明: 横屏布局——左右分栏约 6:4：左侧 VizCard 上下左右居中（频谱随区域自适应填满，卡内底部保留电平条），
-  // 右侧信息与控制中心（顶部标题+IP / 中部 LIVE 灯+时长+参数 / 底部三控制按钮）；
-  // 左右 SafeArea 边距由 leftPad/rightPad（避让区实测）+expandSafeArea(LEFT/RIGHT) 保证不贴死屏幕边缘。
+  // 横屏布局，左侧视觉卡自适应铺满（VizCard 居中），右侧 4 成宽度为顶栏 + 状态面板 + 控制行；
+  // 左右安全区由 leftPad/rightPad 避让区实测 + expandSafeArea 保证不贴死屏幕边缘。
   @Builder
   LandscapeBody() {
-    Row() {
+    Row({ space: 16 }) {
       Column() {
         this.VizCard()
       }
       .layoutWeight(6)
       .height('100%')
       .justifyContent(FlexAlign.Center)
-      .padding({ right: 16 })
       .onAreaChange((_oldArea: Area, newArea: Area) => {
         const h = newArea.height;
         if (typeof h === 'number' && h > 200) {
@@ -514,64 +807,13 @@ export struct LiveView {
       })
 
       Column() {
-        Row() {
-          Column() {
-            SymbolGlyph($r('sys.symbol.chevron_down'))
-              .fontSize(24)
-              .fontColor(['#99FFFFFF'])
-          }
-          .width(40)
-          .height(40)
-          .justifyContent(FlexAlign.Center)
-          .onClick(() => {
-            this.onExit();
-          })
-          Text('直播')
-            .fontSize(18)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Color.White)
-            .margin({ left: 2 })
-          Blank()
-          Text(this.hostText())
-            .fontSize(11)
-            .fontColor('#99FFFFFF')
-            .maxLines(1)
-            .constraintSize({ maxWidth: 140 })
-        }
-        .width('100%')
-        .height(48)
-        .margin({ top: this.topPad })
-        .alignItems(VerticalAlign.Center)
-
-        Column({ space: 6 }) {
-          this.LiveLabel()
-          Text(this.elapsedText())
-            .fontSize(24)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(Color.White)
-            .maxLines(1)
-          Text(this.statRecord)
-            .fontSize(12)
-            .fontColor('#99FFFFFF')
-            .maxLines(1)
-          Row({ space: 5 }) {
-            Circle({ width: 6, height: 6 })
-              .fill(this.qualityColor())
-            Text(this.qualityChipText())
-              .fontSize(10)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.qualityColor())
-          }
-          .height(20)
-          .padding({ left: 10, right: 10 })
-          .borderRadius(10)
-          .backgroundColor(this.qualityChipBg())
-          .margin({ top: 4 })
+        this.TopBar()
+        Column() {
+          this.StatusPanel()
         }
         .width('100%')
         .layoutWeight(1)
         .justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
 
         this.ControlRow()
       }
@@ -581,8 +823,8 @@ export struct LiveView {
     .width('100%')
     .height('100%')
     .padding({
-      left: Math.max(20, this.leftPad),
-      right: Math.max(20, this.rightPad)
+      left: Math.max(16, this.leftPad),
+      right: Math.max(16, this.rightPad)
     })
   }
 
@@ -591,14 +833,14 @@ export struct LiveView {
     Column() {
       this.TopBar()
       Scroll() {
-        Column({ space: 16 }) {
+        Column({ space: 14 }) {
           this.OccupiedBanner()
           this.VizCard()
-          this.StatusBlock()
+          this.StatusPanel()
         }
         .width('100%')
         .constraintSize({ maxWidth: 500 })
-        .padding({ left: 20, right: 20, top: 4, bottom: 32 })
+        .padding({ left: 20, right: 20, top: 4, bottom: 20 })
       }
       .width('100%')
       .layoutWeight(1)
@@ -626,18 +868,19 @@ export struct LiveView {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#FF000000')
+    .backgroundColor('#07070A')
     .radialGradient({
       center: ['50%', '0%'],
       radius: '120%',
-      colors: [['#FF151C2C', 0], ['#FF000000', 1]]
+      // 串流页氛围光与 VizPage / 主界面统一跟随主题色（themeAccent），不再固定蓝黑。
+      colors: [[this.accentSoft(0.16), 0], ['#07070A', 1]]
     })
     .expandSafeArea([SafeAreaType.SYSTEM], this.isLandscape
       ? [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END]
       : [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .bindSheet($$this.configOpen, this.ConfigSheet(), {
       preferType: SheetType.CENTER,
-      height: SheetSize.LARGE,
+      height: 480,
       dragBar: true,
       showClose: false,
       backgroundColor: '#FF1E1E20'

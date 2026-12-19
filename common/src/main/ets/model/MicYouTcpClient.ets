@@ -1,5 +1,5 @@
 // MicYou 桌面端兼容 TCP 客户端：协议见 MicYouProto.ets 头注。
-// 独立类复制 TcpClientManager 已验证的队列/重连退避/指标骨架（不继承——
+// 独立类复制 TcpClientManager 已验证的队列/重连退避/指标骨架（不继承，
 // protected 钩子会改动已部署验证的 pc-receiver 路径，代码重复为有意取舍）。
 // 差异点：①connect 内完成 MicYouCheck1/2 裸字节握手（12 字节精确比对，5s 超时）
 // ②发送帧=8B 大端头+protobuf MessageWrapper（序列号从 0 起，legacy 首包绑定 0..4）

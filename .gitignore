@@ -30,3 +30,7 @@
 *.p12
 *.cer
 *.p7b
+# Local signing config (never publish)
+/.sign/
+*.keystore
+*.jks

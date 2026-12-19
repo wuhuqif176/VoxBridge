@@ -320,7 +320,7 @@ export class AudioVizManager {
       ch.peakHoldDb = chunkPeakDb;
       ch.peakHoldAtMs = now;
     }
-    this.computeTruePeak(ch, frameCount);
+    this.computeTruePeak(ch, frameCount, peakAbs);
   }
 
   private peakHoldValue(ch: VizChannel, now: number): number {
@@ -335,11 +335,17 @@ export class AudioVizManager {
     return v < DB_FLOOR_INF ? DB_FLOOR_INF : v;
   }
 
-  private computeTruePeak(ch: VizChannel, frameCount: number): void {
+  // 4× 过采样 True Peak 仅在采样峰值接近满幅时计算，低于 0.5 (-6dBFS) 时即使发生
+  // 码间过冲也不可能触发 -0.1dBFS 削波闩锁，直接以采样峰值近似，省掉每样本十几次插值运算。
+  private computeTruePeak(ch: VizChannel, frameCount: number, peakAbs: number): void {
     const cap = ch.samples.length;
     const n = ch.filled < frameCount + 2 ? ch.filled : frameCount + 2;
     if (n < 4) {
       ch.truePeakDb = DB_FLOOR_INF;
+      return;
+    }
+    if (peakAbs < 0.5) {
+      ch.truePeakDb = ampToDb(peakAbs);
       return;
     }
     const start = ch.writePos - n;

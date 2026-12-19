@@ -32,8 +32,17 @@ export default class EntryAbility extends UIAbility {
     }
     AppStorage.setOrCreate('abilityContext', this.context);
     AppStorage.setOrCreate('themeMode', 0);
+    // 主题色：自绘强调色写入 AppStorage，系统 brand 通过 ThemeControl 设置。
+    AppStorage.setOrCreate('themeAccent', '#007AFF');
+    AppStorage.setOrCreate('themeAccentRgb', '0,122,255');
+    AppStorage.setOrCreate('themeAccentId', 'blue');
     ThemeService.getInstance().onModeChanged = (mode: number): void => {
       AppStorage.setOrCreate('themeMode', mode);
+    };
+    ThemeService.getInstance().onAccentChanged = (hex: string, rgb: string, id: string): void => {
+      AppStorage.setOrCreate('themeAccent', hex);
+      AppStorage.setOrCreate('themeAccentRgb', rgb);
+      AppStorage.setOrCreate('themeAccentId', id);
     };
     StreamService.getInstance().init(this.context, true);
     ThemeService.getInstance().init(this.context);
@@ -62,9 +71,11 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onForeground');
+    StreamService.getInstance().setAppForeground(true);
   }
 
   onBackground(): void {
     hilog.info(DOMAIN, TAG, '%{public}s', 'Ability onBackground');
+    StreamService.getInstance().setAppForeground(false);
   }
 }

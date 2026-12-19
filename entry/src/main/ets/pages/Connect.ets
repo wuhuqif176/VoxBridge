@@ -1,9 +1,13 @@
-import { curves, mediaquery, uiMaterial, window } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { mediaquery, uiMaterial } from '@kit.ArkUI';
+import { HdsTabs, HdsTabsController, hdsMaterial } from '@kit.UIDesignKit';
 import { NetInfoService, MicLogger } from 'common';
 import { StreamService, StartResult } from '../services/StreamService';
-import { UiEnvService } from '../services/UiEnvService';
+import { LanDiscoveryService, DiscoveredDevice } from '../services/LanDiscoveryService';
+import { UiEnvService, WindowInsets } from '../services/UiEnvService';
 import { ConfigSections } from '../component/ConfigSections';
 import { Mat } from '../component/Materials';
+import { Motion } from '../component/Motion';
 import { SettingsView } from './Settings';
 import { LiveView } from './Live';
 import { WelcomeView } from './Welcome';
@@ -13,6 +17,17 @@ const TAB_BAR_H = 56;
 @Entry
 @Component
 struct Connect {
+  @StorageProp('themeAccent') accentHex: string = '#007AFF';
+  @StorageProp('themeAccentRgb') accentRgb: string = '0,122,255';
+
+  private accentColor(): string {
+    return this.accentHex;
+  }
+
+  private accentSoft(alpha: number): string {
+    return `rgba(${this.accentRgb},${alpha})`;
+  }
+
   @StorageLink('pcIp') ipInput: string = '';
   @StorageLink('pcPort') portInput: string = '9000';
   @StorageProp('streamBusy') streamBusy: string = 'idle';
@@ -21,7 +36,8 @@ struct Connect {
   @StorageProp('netBearer') netBearer: string = 'unknown';
   @StorageProp('netQuality') netQuality: string = 'good';
   @StorageProp('themeMode') @Watch('onThemeModeChanged') themeMode: number = 0;
-  @StorageProp('cfgMaterialLevel') @Watch('onMaterialLevelChanged') materialLevel: number = 1;
+  // 跟踪「弹层与提示材质」档位，变化时重建本页读取最新 Mat.sheet（端点编辑半模态下次打开生效）。
+  @StorageProp('cfgMaterialLevel') materialLevel: number = 1;
   @StorageProp('probing') probing: boolean = false;
   @StorageProp('statConn') statConn: string = '未连接';
   @StorageProp('statRecord') statRecord: string = '空闲';
@@ -38,18 +54,15 @@ struct Connect {
   @State cfgPopOpen: boolean = false;
   @State topPad: number = 0;
   @State bottomPad: number = 0;
-  @State dockWidth: number = 0;
-  // 说明: dock 材质以被观察状态持有，保证 Tabs（重）建时读取最新实例；
-  // 原生页签栏不支持 systemMaterial 热替换，材质变化须经 tabsEpoch 重建子树生效。
-  @State barMat: uiMaterial.ImmersiveMaterial = Mat.bar;
-  // 说明: 翻转本值即销毁重建 Tabs 子树（if/else 分支切换）——
-  // dock 材质在档位/主题变化时随新树创建生效。
-  @State tabsEpoch: number = 0;
-  private barDark: boolean = false;
+  // 底部导航使用 HdsTabs，控制器由组件持有；悬浮样式与沉浸材质由 HdsTabs 提供。
+  private tabsController: HdsTabsController = new HdsTabsController();
   private startLock: boolean = false;
   private darkQuery: mediaquery.MediaQueryListener | null = null;
   private systemDark: boolean = false;
   private svc: StreamService = StreamService.getInstance();
+  private discovery: LanDiscoveryService = LanDiscoveryService.getInstance();
+  @State nearbyDevices: DiscoveredDevice[] = [];
+  @State discovering: boolean = false;
 
   aboutToAppear(): void {
     this.refreshLocalIp();
@@ -64,17 +77,15 @@ struct Connect {
     this.systemDark = listener.matches;
     listener.on('change', (result: mediaquery.MediaQueryResult) => {
       this.systemDark = result.matches;
-      this.syncBarMaterial();
       this.restoreSystemBar();
     });
     this.darkQuery = listener;
     this.restoreSystemBar();
-    // 说明: dock 栏材质随主题（浅色加厚）——aboutToAppear 先于首帧 build 校准。
-    this.syncBarMaterial();
     this.queryAvoidPads();
   }
 
   aboutToDisappear(): void {
+    this.stopDiscovery();
     if (this.darkQuery !== null) {
       this.darkQuery.off('change');
       this.darkQuery = null;
@@ -90,13 +101,27 @@ struct Connect {
 
   private openLive(): void {
     MicLogger.info('openLive');
-    this.liveOpen = true;
-    MicLogger.info(`liveOpen set: ${this.liveOpen}`);
+    this.getUIContext().animateTo({ curve: Motion.enter }, (): void => {
+      this.liveOpen = true;
+    });
   }
 
   private closeLive(): void {
     MicLogger.info('closeLive');
-    this.liveOpen = false;
+    this.getUIContext().animateTo({ curve: Motion.enter }, (): void => {
+      this.liveOpen = false;
+    });
+    this.restoreSystemBar();
+  }
+
+  // 直播中配置 sheet 的「前往设置修改」，以同一弹簧收起 Live cover，切到设置 tab（串流继续）。
+  private openSettingsFromLive(): void {
+    MicLogger.info('live → settings');
+    this.getUIContext().animateTo({ curve: Motion.enter }, (): void => {
+      this.liveOpen = false;
+      this.currentTab = 1;
+    });
+    this.tabsController.changeIndex(1);
     this.restoreSystemBar();
   }
 
@@ -114,84 +139,23 @@ struct Connect {
     UiEnvService.getInstance().setSystemBarLightContent(this.currentDark());
   }
 
-  // 说明: dock 材质刷新唯一入口——先按主题重建 Mat.bar（浅色加厚/深色保持），
-  // 再写入被观察的 barMat；主题实际翻转时重建 Tabs 子树让原生页签栏读到新材质
-  //（原生不支持 systemMaterial 热替换，仅属性更新不重绘）。
-  private syncBarMaterial(): void {
-    const dark = this.currentDark();
-    Mat.setBarTheme(dark);
-    this.barMat = Mat.bar;
-    if (dark !== this.barDark) {
-      this.barDark = dark;
-      this.tabsEpoch = this.tabsEpoch + 1;
-    }
-  }
-
+  // 导航材质由 HdsTabs 自适应，主题变化只需恢复系统栏文字颜色。
   private onThemeModeChanged(): void {
-    this.syncBarMaterial();
     this.restoreSystemBar();
   }
 
-  // 说明: 档位切换时 setMaterialLevel 已先重建 Mat.bar（applyLevel→rebuildBar）；
-  // 深色下柔和=标准为同厚度，重建无视觉差异但统一重建（用户显式操作，代价可接受）。
-  private onMaterialLevelChanged(): void {
-    this.barMat = Mat.bar;
-    this.tabsEpoch = this.tabsEpoch + 1;
+  // 通过读取 materialLevel 建立构建依赖，档位切换后端点弹层下次打开使用最新 Mat.sheet 材质。
+  private sheetMaterial(): uiMaterial.ImmersiveMaterial {
+    return this.materialLevel >= 0 ? Mat.sheet : Mat.sheet;
   }
 
-  // 说明: 状态栏已隐藏，顶部以挖孔避让区、底部以导航/手势避让区为准补偿内边距
-  // （顶部防首卡被挖孔遮挡；底部防 dock 贴屏底/内容滚入手势区）。
+  // 状态栏已隐藏，顶部以挖孔避让区、底部以导航/手势避让区为准补偿内边距
+  // （顶部防首卡被挖孔遮挡；底部防 dock 贴屏底/内容滚入手势区）。度量统一走 UiEnvService。
   private queryAvoidPads(): void {
-    const ui = this.getUIContext();
-    const hostCtx = ui.getHostContext();
-    if (hostCtx === undefined) {
-      return;
-    }
-    window.getLastWindow(hostCtx)
-      .then((win: window.Window) => {
-        const sys = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
-        const cut = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
-        this.topPad = Math.max(ui.px2vp(sys.topRect.height), ui.px2vp(cut.topRect.height));
-        this.bottomPad = Math.max(ui.px2vp(sys.bottomRect.height), ui.px2vp(cut.bottomRect.height));
-        // 说明: 官方 FloatingTabBarWidth 不支持百分比（tabs.d.ts:785），
-        // dock 宽度改运行时按窗口宽计算——铺满屏宽、左右各留 barSideMargin(16)。
-        this.dockWidth = Math.max(0, ui.px2vp(win.getWindowProperties().windowRect.width) - 32);
-      })
-      .catch((): void => {
-        // 窗口获取失败时保持 0，由基础内边距兜底
-      });
-  }
-
-  // 说明: dock 铺满屏宽留边距（官方 barWidth 不支持百分比，运行时算 vp 值）；
-  // 窗口宽度查询完成前用通用手机宽兜底，查询完成后状态驱动刷新为精确值。
-  private dockBarWidth(): number {
-    if (this.dockWidth > 0) {
-      return this.dockWidth;
-    }
-    return 356;
-  }
-
-  // 说明: 官方 FAQ 口径——卡片不在 systemMaterial 生效范围（仅标题栏/底部 TabBar/弹窗类），
-  // 卡面玻璃感由背景模糊承载：柔和不模糊、标准薄模糊、浓郁厚模糊，半透明字面色叠在模糊之上。
-  private matCardBlur(): BlurStyle {
-    if (this.materialLevel === 0) {
-      return BlurStyle.NONE;
-    }
-    if (this.materialLevel === 2) {
-      return BlurStyle.COMPONENT_THICK;
-    }
-    return BlurStyle.COMPONENT_THIN;
-  }
-
-  // 说明: 卡面字面色随沉浸光感档位联动（柔和更实/浓郁更透），叠在背景模糊之上构成毛玻璃。
-  private matCardColor(): Resource {
-    if (this.materialLevel === 0) {
-      return $r('app.color.mat_card_soft');
-    }
-    if (this.materialLevel === 2) {
-      return $r('app.color.mat_card_rich');
-    }
-    return $r('app.color.mat_card');
+    UiEnvService.getInstance().getInsets(this.getUIContext()).then((insets: WindowInsets): void => {
+      this.topPad = insets.top;
+      this.bottomPad = insets.bottom;
+    });
   }
 
   private async doStart(): Promise<void> {
@@ -219,7 +183,7 @@ struct Connect {
 
   private buttonLabel(): string {
     if (this.streamBusy === 'running') {
-      return '进入直播';
+      return '进入串流';
     }
     if (this.streamBusy === 'starting') {
       return '连接中';
@@ -257,7 +221,7 @@ struct Connect {
     }
   }
 
-  // 说明: 本软件仅内网（LAN/WiFi）连接——DeviceCard 只显示 WiFi 质量与本机 WiFi IP，
+  // 本软件仅内网（LAN/WiFi）连接，DeviceCard 只显示 WiFi 质量与本机 WiFi IP，
   // 蜂窝承载不显示质量与 IP（蜂窝 IP 对内网串流无意义）。
   private wifiIpDisplay(): string {
     if (this.netBearer !== 'wifi') {
@@ -266,8 +230,8 @@ struct Connect {
     return this.localIp;
   }
 
-  private wifiIpColor(): Resource {
-    return this.netBearer === 'wifi' ? $r('app.color.accent') : $r('app.color.text_hint');
+  private wifiIpColor(): ResourceColor {
+    return this.netBearer === 'wifi' ? this.accentColor() : $r('app.color.text_hint');
   }
 
   private qualityLabel(): string {
@@ -302,7 +266,7 @@ struct Connect {
 
   private miniTitle(): string {
     if (this.streamBusy === 'running') {
-      return '正在直播';
+      return '正在串流';
     }
     if (this.streamBusy === 'starting') {
       return '正在连接';
@@ -316,9 +280,37 @@ struct Connect {
     this.rxKindDraft = this.rxKind;
     this.sheetError = '';
     this.sheetOpen = true;
+    this.startDiscovery();
   }
 
-  // 说明: 接收端类型切换——端口默认值联动（9000↔9123），用户已手改端口则保留。
+  // 打开端点弹层即启动 mDNS 自动发现（MicYou `_micyou._tcp` / HarmonyMic `_harmonymic._tcp`），
+  // 发现结果点选即可回填 IP/端口/接收端类型；关闭弹层自动停止搜索。
+  private startDiscovery(): void {
+    const ctx = AppStorage.get<common.UIAbilityContext>('abilityContext');
+    if (ctx === undefined) {
+      return;
+    }
+    this.nearbyDevices = [];
+    this.discovering = true;
+    this.discovery.start(ctx, (devices: DiscoveredDevice[], scanning: boolean): void => {
+      this.nearbyDevices = devices;
+      this.discovering = scanning;
+    });
+  }
+
+  private stopDiscovery(): void {
+    this.discovery.stop();
+    this.discovering = false;
+  }
+
+  private applyDiscovered(dev: DiscoveredDevice): void {
+    this.ipDraft = dev.ip;
+    this.portDraft = String(dev.port);
+    this.rxKindDraft = dev.kind;
+    this.sheetError = '';
+  }
+
+  // 接收端类型切换，端口默认值联动（9000↔9123），用户已手改端口则保留。
   private pickRxKind(kind: string): void {
     if (this.rxKindDraft === kind) {
       return;
@@ -336,6 +328,7 @@ struct Connect {
     this.svc.updateEndpoint(this.ipDraft, this.portDraft).then((ok: boolean) => {
       if (ok) {
         this.svc.setRxKind(this.rxKindDraft);
+        this.stopDiscovery();
         this.sheetOpen = false;
       } else {
         this.sheetError = 'IP 或端口不合法';
@@ -390,7 +383,7 @@ struct Connect {
   @Builder
   DeviceCard() {
     Row({ space: 12 }) {
-      // 说明: layered 图标在应用内合成（背景层+前景层，暗色自动取 dark\media\foreground）——
+      // layered 图标在应用内合成（背景层+前景层，暗色自动取 dark\media\foreground），
       // 复刻启动器应用图标外观。
       Stack() {
         Image($r('app.media.background'))
@@ -476,29 +469,27 @@ struct Connect {
     .width('100%')
     .padding(14)
     .borderRadius(15)
-    .backgroundBlurStyle(this.matCardBlur())
-    .backgroundColor(this.matCardColor())
+    .backgroundColor($r('app.color.card_bg'))
     .border({ width: 1, color: $r('app.color.mat_line') })
-    .systemMaterial(Mat.card)
   }
 
-  // 说明: 弹出/收起必须包在 animateTo 内——geometryTransition 边界过渡依赖同一动画批次内的出现/消失。
+  // 弹出/收起必须包在 animateTo 内，geometryTransition 边界过渡依赖同一动画批次内的出现/消失。
   private openCfgPop(): void {
-    this.getUIContext().animateTo({ duration: 350, curve: curves.springMotion(0.42, 0.88) }, (): void => {
+    this.getUIContext().animateTo({ curve: Motion.pop }, (): void => {
       this.cfgPopOpen = true;
     });
   }
 
   private closeCfgPop(): void {
-    this.getUIContext().animateTo({ duration: 350, curve: curves.springMotion(0.42, 0.88) }, (): void => {
+    this.getUIContext().animateTo({ curve: Motion.pop }, (): void => {
       this.cfgPopOpen = false;
     });
   }
 
   @Builder
   ConfigCard() {
-    // 说明: 弹出期间入口行卸载（geometryTransition 要求同 id 组件互斥出现），
-    // 容器塌陷为零高——下方卡片随 animateTo 弹簧补位上移，收回时挤回原位。
+    // 弹出期间入口行卸载（geometryTransition 要求同 id 组件互斥出现），
+    // 容器塌陷为零高，下方卡片随 animateTo 弹簧补位上移，收回时挤回原位。
     Column() {
       if (!this.cfgPopOpen) {
         Row({ space: 8 }) {
@@ -528,14 +519,12 @@ struct Connect {
         .width('100%')
         .padding(12)
         .borderRadius(15)
-        .backgroundBlurStyle(this.matCardBlur())
-        .backgroundColor(this.matCardColor())
+        .backgroundColor($r('app.color.card_bg'))
         .border({ width: 1, color: $r('app.color.mat_line') })
-        .systemMaterial(Mat.card)
         .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
-        // 说明: 与弹出卡共享几何转场 id——打开时弹出卡从本行边界生长，关闭时缩回原位。
+        // 与弹出卡共享几何转场 id，打开时弹出卡从本行边界生长，关闭时缩回原位。
         .geometryTransition('cfgPopGeo')
-        .transition(TransitionEffect.OPACITY.animation({ duration: 250, curve: curves.springMotion(0.4, 0.85) }))
+        .transition(TransitionEffect.OPACITY.animation({ curve: Motion.pop }))
         .onClick(() => {
           this.openCfgPop();
         })
@@ -544,7 +533,7 @@ struct Connect {
     .width('100%')
   }
 
-  // 说明: 弹出式配置卡遮罩——点击空白关闭；与卡体分离为根 Stack 平级子节点，
+  // 弹出式配置卡遮罩，点击空白关闭；与卡体分离为根 Stack 平级子节点，
   // 卡体容器 HitTestMode.Transparent 让空白区命中遮罩、卡内不误关。
   @Builder
   CfgPopDim() {
@@ -552,7 +541,7 @@ struct Connect {
       .width('100%')
       .height('100%')
       .backgroundColor('#66000000')
-      .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.EaseOut }))
+      .transition(TransitionEffect.OPACITY.animation({ curve: Motion.fold }))
       .onClick(() => {
         this.closeCfgPop();
       })
@@ -588,13 +577,11 @@ struct Connect {
       .width('100%')
       .padding(14)
       .borderRadius(20)
-      .backgroundBlurStyle(this.matCardBlur())
-      .backgroundColor(this.matCardColor())
+      .backgroundColor($r('app.color.card_bg'))
       .border({ width: 1, color: $r('app.color.mat_line') })
-      .systemMaterial(Mat.card)
-      // 说明: 与入口行共享几何转场 id（互斥出现）——卡体从点击位置边界生长/缩回，内容随 OPACITY 交叉淡化。
+      // 与入口行共享几何转场 id（互斥出现），卡体从点击位置边界生长/缩回，内容随 OPACITY 交叉淡化。
       .geometryTransition('cfgPopGeo')
-      .transition(TransitionEffect.OPACITY.animation({ duration: 250, curve: curves.springMotion(0.4, 0.85) }))
+      .transition(TransitionEffect.OPACITY.animation({ curve: Motion.pop }))
     }
     .width('100%')
     .height('100%')
@@ -620,11 +607,11 @@ struct Connect {
     .height(96)
     .borderRadius(48)
     .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.streamBusy === 'running' ? $r('app.color.live_green') : $r('app.color.accent'))
+    .backgroundColor(this.accentColor())
     .shadow({
       radius: 26,
       offsetY: 10,
-      color: this.streamBusy === 'running' ? '#5934C759' : '#59007AFF'
+      color: this.accentSoft(0.35)
     })
     .opacity(this.buttonEnabled() ? 1 : 0.45)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
@@ -666,10 +653,8 @@ struct Connect {
     .width('100%')
     .padding(16)
     .borderRadius(15)
-    .backgroundBlurStyle(this.matCardBlur())
-    .backgroundColor(this.matCardColor())
+    .backgroundColor($r('app.color.card_bg'))
     .border({ width: 1, color: $r('app.color.mat_line') })
-    .systemMaterial(Mat.card)
     .alignItems(HorizontalAlign.Center)
   }
 
@@ -695,7 +680,7 @@ struct Connect {
           .textAlign(TextAlign.Center)
           .maxLines(1)
           .fontColor(this.rxKindDraft === 'harmonymic' ? $r('app.color.btn_selected_text') : $r('app.color.text_primary'))
-          .backgroundColor(this.rxKindDraft === 'harmonymic' ? $r('app.color.accent') : $r('app.color.btn_unselected_bg'))
+          .backgroundColor(this.rxKindDraft === 'harmonymic' ? this.accentColor() : $r('app.color.btn_unselected_bg'))
           .onClick(() => {
             this.pickRxKind('harmonymic');
           })
@@ -708,7 +693,7 @@ struct Connect {
           .textAlign(TextAlign.Center)
           .maxLines(1)
           .fontColor(this.rxKindDraft === 'micyou' ? $r('app.color.btn_selected_text') : $r('app.color.text_primary'))
-          .backgroundColor(this.rxKindDraft === 'micyou' ? $r('app.color.accent') : $r('app.color.btn_unselected_bg'))
+          .backgroundColor(this.rxKindDraft === 'micyou' ? this.accentColor() : $r('app.color.btn_unselected_bg'))
           .onClick(() => {
             this.pickRxKind('micyou');
           })
@@ -720,6 +705,59 @@ struct Connect {
           .fontColor($r('app.color.text_hint'))
           .width('100%')
       }
+      Row() {
+        Text('附近的电脑')
+          .fontSize(12)
+          .fontColor($r('app.color.text_hint'))
+        Blank()
+        Text('重新搜索')
+          .fontSize(12)
+          .fontColor(this.accentColor())
+          .onClick(() => {
+            this.startDiscovery();
+          })
+      }
+      .width('100%')
+
+      if (this.nearbyDevices.length > 0) {
+        Column({ space: 8 }) {
+          ForEach(this.nearbyDevices, (dev: DiscoveredDevice) => {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text(dev.name)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.text_primary'))
+                  .maxLines(1)
+                Text(`${dev.ip}:${dev.port} · ${dev.kind === 'micyou' ? 'MicYou 桌面端' : 'VoxBridge 接收端'}`)
+                  .fontSize(11)
+                  .fontColor($r('app.color.text_hint'))
+                  .maxLines(1)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Text('选择')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentColor())
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+            .borderRadius(12)
+            .backgroundColor($r('app.color.btn_unselected_bg'))
+            .onClick(() => {
+              this.applyDiscovered(dev);
+            })
+          }, (dev: DiscoveredDevice) => dev.id)
+        }
+        .width('100%')
+      } else {
+        Text(this.discovering ? '正在搜索同一 Wi-Fi 下的电脑…' : '暂未发现设备，可点「重新搜索」或手动输入 IP')
+          .fontSize(12)
+          .fontColor($r('app.color.text_hint'))
+          .width('100%')
+      }
+
       TextInput({ placeholder: 'PC 端 IP 地址', text: this.ipDraft })
         .onChange((value: string) => {
           this.ipDraft = value;
@@ -744,20 +782,32 @@ struct Connect {
           .width('100%')
       }
       Row({ space: 12 }) {
-        Button('取消')
+        // 统一按钮视觉，次按钮 btn_unselected_bg + text_primary、主按钮 accent + 白字；
+        // 使用纯 Text 胶囊（与配置区 Pill / 设置面板一致），避免 Button 默认形状/材质叠加出多余边框。
+        Text('取消')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary'))
+          .textAlign(TextAlign.Center)
           .layoutWeight(1)
-          .height(50)
+          .height(48)
           .borderRadius(15)
           .backgroundColor($r('app.color.btn_unselected_bg'))
-          .fontColor($r('app.color.text_primary'))
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(() => {
+            this.stopDiscovery();
             this.sheetOpen = false;
           })
-        Button('保存')
+        Text('保存')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .textAlign(TextAlign.Center)
           .layoutWeight(1)
-          .height(50)
+          .height(48)
           .borderRadius(15)
-          .backgroundColor($r('app.color.accent'))
+          .backgroundColor(this.accentColor())
+          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.97 })
           .onClick(() => {
             this.confirmSheet();
           })
@@ -768,17 +818,21 @@ struct Connect {
     .width('100%')
   }
 
-  // 说明: 底部 dock=真实 Tabs 悬浮页签（官方 arkts-immersive-light-sample 模式）——页签栏
-  // 处于沉浸光感生效范围，systemMaterial 真实渲染，按压/划动有光感交互反馈（光流）。
+  // HdsTabs 自定义页签项：图标选中态弹簧缩放，颜色使用主题强调色与次级字色。
   @Builder
   TabItem(index: number, label: string, activeIcon: Resource, inactiveIcon: Resource) {
     Column({ space: 3 }) {
       SymbolGlyph(this.currentTab === index ? activeIcon : inactiveIcon)
         .fontSize(25)
-        .fontColor([this.currentTab === index ? $r('app.color.accent') : $r('app.color.text_secondary')])
+        .scale({
+          x: this.currentTab === index ? 1.08 : 0.94,
+          y: this.currentTab === index ? 1.08 : 0.94
+        })
+        .animation({ curve: Motion.pop })
+        .fontColor([this.currentTab === index ? this.accentColor() : $r('app.color.text_secondary')])
       Text(label)
         .fontSize(10)
-        .fontColor(this.currentTab === index ? $r('app.color.accent') : $r('app.color.text_secondary'))
+        .fontColor(this.currentTab === index ? this.accentColor() : $r('app.color.text_secondary'))
     }
     .width('100%')
     .height('100%')
@@ -787,6 +841,7 @@ struct Connect {
     .onClick(() => {
       MicLogger.info(`tab tap: ${index}`);
       this.currentTab = index;
+      this.tabsController.changeIndex(index);
     })
   }
 
@@ -818,16 +873,17 @@ struct Connect {
       .height(60)
       .padding({ left: 14, right: 14 })
       .borderRadius(15)
-      .backgroundBlurStyle(this.matCardBlur())
-      .backgroundColor(this.matCardColor())
+      .backgroundColor($r('app.color.card_bg'))
       .border({ width: 1, color: $r('app.color.mat_line') })
-      .systemMaterial(Mat.card)
       .transition(
         TransitionEffect.translate({ y: 40 })
           .combine(TransitionEffect.OPACITY)
-          .animation({ curve: curves.springMotion(0.6, 0.85) })
+          .animation({ curve: Motion.settle })
       )
       .id('liveMiniBar')
+      // 一镜到底 follow 端，与 LiveView VizCard 的 anchor 端共享 liveCard 几何映射；
+      // liveOpen 期间本节点由 build 卸载，保证同一时刻只有 anchor 存在。
+      .geometryTransition('liveCard', { follow: true })
       .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.95 })
       .onClick(() => {
         this.openLive();
@@ -840,14 +896,21 @@ struct Connect {
 
   @Builder
   LiveCover() {
-    LiveView({ onExit: (): void => {
-      this.closeLive();
-    } })
+    LiveView({
+      onExit: (): void => {
+        this.closeLive();
+      },
+      onOpenSettings: (): void => {
+        this.openSettingsFromLive();
+      }
+    })
   }
 
+  // 底部导航：HdsTabs 悬浮样式 + 沉浸材质（IMMERSIVE / ADAPTIVE），
+  // 关闭横向滑动避免与设置页滑块、EQ 拖拽手势冲突。
   @Builder
   MainTabs() {
-    Tabs({ barPosition: BarPosition.End, index: $$this.currentTab }) {
+    HdsTabs({ index: this.currentTab, controller: this.tabsController }) {
       TabContent() {
         Scroll() {
           Column({ space: 12 }) {
@@ -863,47 +926,66 @@ struct Connect {
         }
         .width('100%')
         .height('100%')
+        // 页签切换入场动效，未选中时隐去并偏移，切回时按 Motion.enter 弹簧淡入+滑入（不再是硬切）。
+        .opacity(this.currentTab === 0 ? 1 : 0)
+        .translate({ x: this.currentTab === 0 ? 0 : -28 })
+        .animation({ curve: Motion.enter })
         .align(Alignment.Top)
         .scrollable(ScrollDirection.Vertical)
         .edgeEffect(EdgeEffect.Spring)
         .scrollBar(BarState.Off)
       }
       .tabBar(this.TabItem(0, '连接', $r('sys.symbol.mic_fill'), $r('sys.symbol.mic')))
+
       TabContent() {
-        SettingsView()
+        Column() {
+          SettingsView()
+        }
+        .width('100%')
+        .height('100%')
+        .opacity(this.currentTab === 1 ? 1 : 0)
+        .translate({ x: this.currentTab === 1 ? 0 : 28 })
+        .animation({ curve: Motion.enter })
       }
       .tabBar(this.TabItem(1, '设置', $r('sys.symbol.gearshape_fill'), $r('sys.symbol.gearshape')))
     }
     .width('100%')
     .height('100%')
-    .barMode(BarMode.Fixed)
+    .barPosition(BarPosition.End)
+    .vertical(false)
     .barOverlap(true)
+    .scrollable(false)
     .barHeight(TAB_BAR_H)
     .barFloatingStyle({
       barWidth: {
-        smallBarWidth: this.dockBarWidth(),
-        mediumBarWidth: this.dockBarWidth(),
-        largeBarWidth: this.dockBarWidth()
+        smallWidth: 200,
+        mediumWidth: 240,
+        largeWidth: 280
       },
       barSideMargin: 16,
       barBottomMargin: this.bottomPad + 16,
-      systemMaterial: this.barMat
+      adaptToHandedness: true,
+      systemMaterialEffect: {
+        materialType: hdsMaterial.MaterialType.IMMERSIVE,
+        materialLevel: hdsMaterial.MaterialLevel.ADAPTIVE
+      }
     })
     .onChange((index: number) => {
       this.currentTab = index;
     })
-    // 说明: LiveCover 宿主必须挂 Tabs 链——挂根 Stack 链真机两次实证无法打开（S4-RoundH 时代故障、Round V 误移回归）。
-    // epoch 重建仅由主题翻转/材质档位切换触发（入口均在 Settings，cover 打开时不可达）；
-    // 唯一边缘场景：跟随系统主题下系统自动换肤会令封面关闭，可接受。
+    // Live 全屏 cover 挂在导航容器上。
     .bindContentCover($$this.liveOpen, this.LiveCover(), {
-      modalTransition: ModalTransition.DEFAULT,
+      // 共享元素转场要求 cover 的 modalTransition 为 NONE。
+      modalTransition: ModalTransition.NONE,
       onWillDismiss: (action: DismissContentCoverAction) => {
+        // 返回手势/点遮罩：同一弹簧曲线反向收起，共享元素沿原路径回归 MiniLiveBar。
+        this.getUIContext().animateTo({ curve: Motion.enter }, (): void => {
+          this.liveOpen = false;
+        });
         action.dismiss();
         this.restoreSystemBar();
       },
-      // 说明: onDisappear 仅恢复字色（restoreSystemBar 纯 setWindowSystemBarProperties，无布局影响，可覆盖旁路关闭场景）。
-      // 状态栏在直播全程保持隐藏，无窗口级 enable 开关——曾在转场尾执行 hideSystemBar 令 WMS 避让区重算
-      // 与退出动画互踩，主界面底部布局跳动（用户实证），已随 Live 沉浸化一并根除。
+      // 关闭后仅恢复系统栏文字颜色；状态栏在整个串流页期间保持隐藏。
       onDisappear: () => {
         this.restoreSystemBar();
       }
@@ -913,17 +995,11 @@ struct Connect {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       if (this.welcomed === 1) {
-        // 说明: 原生页签栏材质不支持热替换——epoch 翻转经 if/else 分支切换销毁重建 Tabs 子树。
-        if (this.tabsEpoch % 2 === 0) {
-          this.MainTabs()
-        } else {
-          this.MainTabs()
-        }
-        if (this.streamBusy !== 'idle') {
+        this.MainTabs()
+        if (this.streamBusy !== 'idle' && !this.liveOpen) {
           this.MiniLiveBar()
         }
-        // 说明: 连接配置弹出层——挂根 Stack 平级子节点（同 MiniLiveBar 形态），
-        // 弃 bindContentCover（根 Stack 链宿主真机无法打开，同 LiveCover 宿主约束）。
+        // 连接配置弹出层与 MiniLiveBar 同级挂载在根 Stack。
         if (this.cfgPopOpen) {
           this.CfgPopDim()
           this.CfgPopCard()
@@ -931,7 +1007,9 @@ struct Connect {
       }
       if (this.welcomed === 0) {
         WelcomeView({ onDone: (): void => {
-          this.welcomed = 1;
+          this.getUIContext().animateTo({ curve: Motion.enter }, (): void => {
+            this.welcomed = 1;
+          });
         } })
       }
     }
@@ -941,15 +1019,19 @@ struct Connect {
     .radialGradient({
       center: ['50%', '12%'],
       radius: '80%',
-      colors: [[$r('app.color.bg_glow'), 0], [$r('app.color.page_bg'), 1]]
+      // 一级主界面与展开后的暗色页共用主题色氛围光，顶部辉光跟随 themeAccent，不再固定蓝灰。
+      colors: [[this.accentSoft(0.14), 0], [$r('app.color.page_bg'), 1]]
     })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .bindSheet($$this.sheetOpen, this.EndpointSheet(), {
-      height: 460,
+      height: 640,
       dragBar: true,
       showClose: false,
-      backgroundColor: Color.Transparent,
-      systemMaterial: Mat.sheet
+      // 使用 systemMaterial 时不再叠加 backgroundColor/border/shadow。
+      systemMaterial: this.sheetMaterial(),
+      onDisappear: () => {
+        this.stopDiscovery();
+      }
     })
   }
 }

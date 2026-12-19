@@ -42,15 +42,9 @@ VoxBridge 可將 HarmonyOS 手機變為高品質的 PC 麥克風。
 <td><img src="./img/viz_spectrum.jpg" width="240" alt="電平圖"></td>
 </tr>
 <tr>
-<td><img src="./img/viz_meter.jpg" width="240" alt="電平表"></td>
 <td><img src="./img/settings.jpg" width="240" alt="設定"></td>
 <td><img src="./img/discovery.jpg" width="240" alt="附近的電腦"></td>
-</tr>
-<tr>
-<td colspan="3"><img src="./img/live_landscape.jpg" width="740" alt="橫屏串流"></td>
-</tr>
-<tr>
-<td colspan="3"><img src="./img/viz_landscape.jpg" width="740" alt="橫屏視覺化"></td>
+<td></td>
 </tr>
 </table>
 

@@ -42,15 +42,9 @@ VoxBridge 可将 HarmonyOS 手机变为高品质的 PC 麦克风。
 <td><img src="./img/viz_spectrum.jpg" width="240" alt="电平图"></td>
 </tr>
 <tr>
-<td><img src="./img/viz_meter.jpg" width="240" alt="电平表"></td>
 <td><img src="./img/settings.jpg" width="240" alt="设置"></td>
 <td><img src="./img/discovery.jpg" width="240" alt="附近的电脑"></td>
-</tr>
-<tr>
-<td colspan="3"><img src="./img/live_landscape.jpg" width="740" alt="横屏串流"></td>
-</tr>
-<tr>
-<td colspan="3"><img src="./img/viz_landscape.jpg" width="740" alt="横屏可视化"></td>
+<td></td>
 </tr>
 </table>
 

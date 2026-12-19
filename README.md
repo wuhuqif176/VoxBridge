@@ -42,15 +42,9 @@ Native HarmonyOS app · LAN streaming · MicYou desktop compatible
 <td><img src="./img/viz_spectrum.jpg" width="240" alt="Spectrum"></td>
 </tr>
 <tr>
-<td><img src="./img/viz_meter.jpg" width="240" alt="Level meter"></td>
 <td><img src="./img/settings.jpg" width="240" alt="Settings"></td>
 <td><img src="./img/discovery.jpg" width="240" alt="Nearby computers"></td>
-</tr>
-<tr>
-<td colspan="3"><img src="./img/live_landscape.jpg" width="740" alt="Streaming in landscape"></td>
-</tr>
-<tr>
-<td colspan="3"><img src="./img/viz_landscape.jpg" width="740" alt="Visualization in landscape"></td>
+<td></td>
 </tr>
 </table>
 

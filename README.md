@@ -32,23 +32,6 @@ Native HarmonyOS app · LAN streaming · MicYou desktop compatible
 - Stream to the MicYou desktop app (port 9123) or any VoxBridge-protocol receiver (port 9000); receivers on the same LAN are discovered automatically over mDNS
 - Light/dark display modes, five accent color themes, immersive materials and a lock-screen media session card
 
-## Screenshots
-
-**Portrait**
-
-| Connect | Live | Waveform |
-|:---:|:---:|:---:|
-| ![Connect](img/home.png) | ![Live](img/live.png) | ![Waveform](img/viz_waveform.png) |
-
-| Ripple | Settings |
-|:---:|:---:|
-| ![Ripple](img/viz_ripple.png) | ![Settings](img/settings.png) |
-
-**Landscape**
-
-| Live | Visualizer |
-|:---:|:---:|
-| ![Live landscape](img/live_landscape.png) | ![Visualizer landscape](img/viz_landscape.png) |
 
 ## Getting Started
 

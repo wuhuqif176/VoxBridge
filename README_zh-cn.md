@@ -32,23 +32,6 @@ VoxBridge 可将 HarmonyOS 手机变为高品质的 PC 麦克风。
 - 双协议串流：MicYou 桌面端（端口 9123）或任意 VoxBridge 协议接收端（端口 9000）；同一局域网内的接收端支持 mDNS 自动发现
 - 浅色/深色显示模式、五套主题色、沉浸式材质与锁屏媒体会话卡片
 
-## 软件截图
-
-**竖屏**
-
-| 连接 | 直播 | 波形 |
-|:---:|:---:|:---:|
-| ![连接](img/home.png) | ![直播](img/live.png) | ![波形](img/viz_waveform.png) |
-
-| 涟漪 | 设置 |
-|:---:|:---:|
-| ![涟漪](img/viz_ripple.png) | ![设置](img/settings.png) |
-
-**横屏**
-
-| 直播 | 可视化 |
-|:---:|:---:|
-| ![直播横屏](img/live_landscape.png) | ![可视化横屏](img/viz_landscape.png) |
 
 ## 使用指南
 

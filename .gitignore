@@ -14,23 +14,16 @@
 /.cache
 /.deveco
 
-# Internal collaboration docs (kept locally, not published)
-/MEMORY.md
-/MAINTENANCE.md
-
-# PC receiver (kept locally, not published)
-/pc-receiver/
-
-# UI-analysis tool artifacts
-/eq_*
-/.deveveco_tmp.json
+# Local signing material
+/.sign/
+*.keystore
+*.jks
 
 # Build & signing artifacts
 *.hap
 *.p12
 *.cer
 *.p7b
-# Local signing config (never publish)
-/.sign/
-*.keystore
-*.jks
+
+# Local PC receiver (not published)
+/pc-receiver/

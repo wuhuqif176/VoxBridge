@@ -32,23 +32,6 @@ VoxBridge 可將 HarmonyOS 手機變為高品質的 PC 麥克風。
 - 雙協定串流：MicYou 桌面端（連接埠 9123）或任意 VoxBridge 協定接收端（連接埠 9000）；同一區域網路內的接收端支援 mDNS 自動探索
 - 淺色/深色顯示模式、五套主題色、沉浸式材質與鎖定畫面媒體工作階段卡片
 
-## 軟體截圖
-
-**直向**
-
-| 連接 | 直播 | 波形 |
-|:---:|:---:|:---:|
-| ![連接](img/home.png) | ![直播](img/live.png) | ![波形](img/viz_waveform.png) |
-
-| 漣漪 | 設定 |
-|:---:|:---:|
-| ![漣漪](img/viz_ripple.png) | ![設定](img/settings.png) |
-
-**橫向**
-
-| 直播 | 視覺化 |
-|:---:|:---:|
-| ![直播橫向](img/live_landscape.png) | ![視覺化橫向](img/viz_landscape.png) |
 
 ## 使用說明
 
